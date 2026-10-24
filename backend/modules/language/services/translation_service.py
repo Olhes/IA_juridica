@@ -161,7 +161,7 @@ class TranslationService:
             src_lang = google_lang_mapping.get(source_lang, source_lang)
             tgt_lang = google_lang_mapping.get(target_lang, target_lang)
             
-            # Realizar traducción (googletrans es async en versión 4.0+)
+            # Realizar traducción (googletrans 4.0.2 es async)
             result = await self.google_translator.translate(text, src=src_lang, dest=tgt_lang)
             
             return {
