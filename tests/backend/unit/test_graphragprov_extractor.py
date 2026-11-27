@@ -199,3 +199,99 @@ def test_cohere_nl_to_sparql_validates_output(monkeypatch):
     assert warnings == []
     res = evaluate_sparql(graph, sparql)
     assert len(res.rows) >= 1
+
+
+def test_deterministic_extractor_enumerates_lettered_items_without_heading_self_citation():
+    markdown = (
+        "Ley 30490\n"
+        "## Artículo 29. Tipos de violencia contra la persona adulta mayor\n"
+        "Los tipos de violencia contra la persona adulta mayor son:\n"
+        "- a) Violencia física.\n"
+        "- b) Violencia sexual.\n"
+        "- c) Violencia psicológica.\n"
+    )
+    art29_start = markdown.index("## Artículo 29")
+    payload = {
+        "id": "pe:ley:30490",
+        "title": "Ley 30490",
+        "editable": True,
+        "edition": {
+            "revision": "rev:enum",
+            "markdown": markdown,
+            "components": [
+                {"id": "root", "label": "Ley 30490", "kind": "instrument", "parent_id": None, "start": 0, "end": len(markdown)},
+                {"id": "art29", "label": "Artículo 29. Tipos de violencia contra la persona adulta mayor", "kind": "article", "parent_id": "root", "start": art29_start, "end": len(markdown)},
+            ],
+        },
+        "versions": [],
+    }
+    graph = DeterministicLegalExtractor().extract(payload)
+    enum_values = {
+        occ.object.value
+        for occ in graph.occurrences
+        if occ.predicate.label == "legal:enumerates"
+    }
+    assert enum_values == {"Violencia física", "Violencia sexual", "Violencia psicológica"}
+    self_cites = [
+        occ
+        for occ in graph.occurrences
+        if occ.predicate.label == "legal:cites" and "Artículo 29" in occ.object.label
+    ]
+    assert self_cites == []
+
+    sparql, _ = compile_nl_to_sparql_deterministic(
+        "Tipos de violencia contra la persona adulta mayor según el artículo 29",
+        graph,
+    )
+    res = evaluate_sparql(graph, sparql)
+    assert {row.bindings["elemento"].value for row in res.rows} == enum_values
+
+
+def test_cohere_extractor_prioritizes_units_matching_focus_question(monkeypatch):
+    lines = ["Ley de prueba\n"]
+    components = []
+    cursor = len(lines[0])
+    for i in range(1, 20):
+        body = f"## Artículo {i}. Disposición {i}\nEl Estado garantiza la medida {i} en el país.\n"
+        lines.append(body)
+        components.append({
+            "id": f"art{i}",
+            "label": f"Artículo {i}. Disposición {i}",
+            "kind": "article",
+            "parent_id": "root",
+            "start": cursor,
+            "end": cursor + len(body),
+        })
+        cursor += len(body)
+    markdown = "".join(lines)
+    components.insert(0, {"id": "root", "label": "Ley de prueba", "kind": "instrument", "parent_id": None, "start": 0, "end": len(markdown)})
+    payload = {
+        "id": "pe:ley:focus",
+        "title": "Ley de prueba",
+        "editable": True,
+        "edition": {"revision": "rev:focus", "markdown": markdown, "components": components},
+        "versions": [],
+    }
+    base = DeterministicLegalExtractor().extract(payload)
+    seen_prompts: list[str] = []
+
+    class RecordingCohereChat:
+        def __init__(self, api_key: str) -> None:
+            self.api_key = api_key
+
+        async def chat(self, *, message, preamble=None, chat_history=(), **options):
+            seen_prompts.append(message)
+            return SimpleNamespace(text="[]", finish_reason="COMPLETE")
+
+    monkeypatch.setattr("services.cohere_chat.CohereChat", RecordingCohereChat)
+    extractor = CohereGroundedExtractor(api_key="test-key", model="command-r7b-12-2024")
+    asyncio.run(
+        extractor.extract(
+            payload,
+            base_graph=base,
+            max_units=3,
+            focus_question="¿Qué dispone el artículo 18?",
+        )
+    )
+    assert len(seen_prompts) == 3
+    assert any("Artículo 18" in prompt for prompt in seen_prompts)

@@ -56,6 +56,10 @@ _CITE_VERB_RE = re.compile(
 )
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.;!?])\s+|\n+")
+_ENUM_ITEM_RE = re.compile(
+    r"^[ \t]*(?:[-*]\s+)?(?P<marker>(?:[a-zA-Z]|[0-9]{1,2})[.)])\s+(?P<body>.+?)\s*$"
+)
+_QUESTION_ART_RE = re.compile(r"\bart(?:[ií]culo|s?\.?)?\s+(\d{1,4}(?:-[a-zA-Z])?|[uú]nico)\b", re.IGNORECASE)
 
 _DEONTIC_RULES: tuple[tuple[str, str, str, re.Pattern[str]], ...] = (
     (
@@ -666,6 +670,8 @@ class DeterministicLegalExtractor:
 
                 for ref_match in _NORM_REF_RE.finditer(sentence):
                     ref_surface = ref_match.group(1).strip()
+                    if sent_start < heading_line_end and ref_surface in heading_quote:
+                        continue
                     if ref_match.start() == 0 and sentence.startswith(heading_quote[: len(ref_surface)]):
                         continue
                     if (verb_m := _AMEND_VERB_RE.search(sentence)):
@@ -772,6 +778,41 @@ class DeterministicLegalExtractor:
                         )
                     )
 
+            line_pos = 0
+            for raw_line in unit.text.splitlines(keepends=True):
+                line_start = line_pos
+                line_end = line_pos + len(raw_line)
+                line_pos = line_end
+                if line_start < heading_line_end:
+                    continue
+                enum_m = _ENUM_ITEM_RE.match(raw_line)
+                if not enum_m:
+                    continue
+                marker = enum_m.group("marker").strip()
+                item_body = enum_m.group("body").strip().rstrip(".;")
+                if len(item_body) < 4:
+                    continue
+                add_occ(
+                    _make_occurrence(
+                        doc_id=doc_id,
+                        unit=unit,
+                        text_unit_id=text_unit_id,
+                        subject=comp_term,
+                        predicate=_predicate_term("legal:enumerates", "legal:enumerates"),
+                        obj=RDFTerm(kind="literal", value=item_body, label=item_body, language="es"),
+                        subject_quote=unit.label,
+                        predicate_quote=marker,
+                        object_quote=item_body,
+                        origin="deterministic_legal",
+                        rule_id="legal-enum-v1",
+                        evidence_hint=raw_line.strip(),
+                        heading_label=heading_quote,
+                        allow_inferred_subject=True,
+                        clause_index=unit_index,
+                        hint_bounds=(line_start, line_end),
+                    )
+                )
+
         occ_tuple = tuple(occurrences)
         by_token = {occ.token: idx for idx, occ in enumerate(occ_tuple)}
         predicates = tuple(sorted({occ.predicate.value for occ in occ_tuple}))
@@ -800,7 +841,7 @@ _COHERE_EXTRACTION_PREAMBLE = (
     "You are a legal knowledge graph extractor for Peruvian statutes. "
     "Return ONLY a JSON array of objects with keys: "
     "subject, predicate, object, subject_quote, predicate_quote, object_quote, datatype (optional). "
-    "Allowed predicates: legal:obligates, legal:prohibits, legal:defines, legal:grantsRight, "
+    "Allowed predicates: legal:obligates, legal:prohibits, legal:defines, legal:enumerates, legal:grantsRight, "
     "legal:setsDeadline, legal:sanctions, legal:assignsCompetence, legal:cites, legal:amends, legal:repeals. "
     "Every quote MUST appear verbatim in the provided legal text."
 )
@@ -809,6 +850,7 @@ _ALLOWED_LLM_PREDICATES = {
     "legal:obligates",
     "legal:prohibits",
     "legal:defines",
+    "legal:enumerates",
     "legal:grantsRight",
     "legal:setsDeadline",
     "legal:sanctions",
@@ -818,6 +860,35 @@ _ALLOWED_LLM_PREDICATES = {
     "legal:repeals",
     "legal:incorporates",
 }
+
+
+def _fold_query(text: str) -> str:
+    decomposed = unicodedata.normalize("NFD", text)
+    return "".join(c for c in decomposed if unicodedata.category(c) != "Mn").casefold()
+
+
+def _prioritize_units_for_question(
+    units: Sequence[SourceUnitText],
+    focus_question: str | None,
+    max_units: int,
+) -> list[SourceUnitText]:
+    eligible = [u for u in units if len(u.text.strip()) >= 20]
+    if not focus_question or not focus_question.strip():
+        return eligible[:max_units]
+    q_folded = _fold_query(focus_question)
+    art_match = _QUESTION_ART_RE.search(q_folded)
+    art_num = art_match.group(1) if art_match else None
+    q_tokens = {tok for tok in re.findall(r"[a-z0-9]{4,}", q_folded)}
+
+    def score(unit: SourceUnitText) -> tuple[int, int]:
+        label_folded = _fold_query(unit.label)
+        art_hit = 0
+        if art_num and (f"articulo {art_num}" in label_folded or f"art. {art_num}" in label_folded):
+            art_hit = 2
+        overlap = sum(1 for tok in q_tokens if tok in label_folded)
+        return (-art_hit, -overlap)
+
+    return sorted(eligible, key=score)[:max_units]
 
 
 class CohereGroundedExtractor:
@@ -837,14 +908,17 @@ class CohereGroundedExtractor:
         *,
         base_graph: GroundedGraph,
         max_units: int = 12,
+        focus_question: str | None = None,
     ) -> GroundedGraph:
         occurrences = list(base_graph.occurrences)
         seen_tokens = {occ.token for occ in occurrences}
         discarded = base_graph.unlocalized_discarded
 
-        candidate_units = [
-            u for u in base_graph.source_units.values() if len(u.text.strip()) >= 20
-        ][:max_units]
+        candidate_units = _prioritize_units_for_question(
+            list(base_graph.source_units.values()),
+            focus_question,
+            max_units,
+        )
 
         for unit in candidate_units:
             prompt = (

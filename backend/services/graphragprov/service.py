@@ -217,6 +217,7 @@ class ProvenanceWorkspaceService:
         edition_override: dict[str, Any] | None = None,
         cohere_api_key: str | None = None,
         cohere_model: str = "command-r7b-12-2024",
+        focus_question: str | None = None,
     ) -> GroundedGraph:
         if mode == "deterministic":
             return await asyncio.to_thread(
@@ -229,9 +230,15 @@ class ProvenanceWorkspaceService:
             raise ValueError(
                 "COHERE_API_KEY no está configurada; utilice el modo determinístico sin conexión."
             )
+        focus_digest = (
+            sha256(focus_question.strip().lower().encode("utf-8")).hexdigest()[:12]
+            if focus_question and focus_question.strip()
+            else ""
+        )
+        mode_key = f"hybrid_cohere:{focus_digest}" if focus_digest else "hybrid_cohere"
         key = _cache_key(
             doc_payload,
-            mode="hybrid_cohere",
+            mode=mode_key,
             component_ids=component_ids,
             edition_override=edition_override,
         )
@@ -245,7 +252,11 @@ class ProvenanceWorkspaceService:
             edition_override=edition_override,
         )
         extractor = CohereGroundedExtractor(api_key=cohere_api_key, model=cohere_model)
-        merged = await extractor.extract(doc_payload, base_graph=base)
+        merged = await extractor.extract(
+            doc_payload,
+            base_graph=base,
+            focus_question=focus_question,
+        )
         self._cache_put(key, merged)
         return merged
 

@@ -199,6 +199,7 @@ async def query_provenance(
             edition_override=draft_dict,
             cohere_api_key=api_key,
             cohere_model=settings.COHERE_LLM_MODEL,
+            focus_question=body.question,
         )
         return await workspace_service.run_query(
             graph,

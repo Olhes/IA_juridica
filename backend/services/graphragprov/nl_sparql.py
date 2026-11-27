@@ -204,6 +204,19 @@ def compile_nl_to_sparql_deterministic(
             "  ?sujeto legal:assignsCompetence ?competencia .\n"
             "}"
         )
+    elif any(
+        w in folded
+        for w in ("tipo", "tipos", "clase", "clases", "modalidad", "modalidades", "requisito", "requisitos", "causal", "causales", "inciso", "incisos", "enumera")
+    ):
+        sparql = (
+            f"PREFIX legal: <{LEGAL_NS}>\n"
+            f"PREFIX sat: <{SAT_NS}>\n"
+            "SELECT DISTINCT ?componente ?encabezado ?elemento WHERE {\n"
+            "  ?componente sat:hasHeading ?encabezado .\n"
+            "  ?componente legal:enumerates ?elemento .\n"
+            f"{article_filter}"
+            "}"
+        )
     elif any(w in folded for w in ("estructura", "jerarquia", "componentes", "multi-salto", "multisalto", "partes")):
         sparql = (
             f"PREFIX sat: <{SAT_NS}>\n"
@@ -272,7 +285,11 @@ async def compile_nl_to_sparql_cohere(
     pred_list = ", ".join(graph.predicates[:25]) or "(none)"
     preamble = (
         "Translate the user's Spanish legal question into a single read-only SPARQL 1.1 SELECT query. "
-        "Return ONLY the SPARQL query with PREFIX declarations. Never emit INSERT, DELETE, DROP, or prose."
+        "Return ONLY the SPARQL query with PREFIX declarations. Never emit INSERT, DELETE, DROP, or prose. "
+        "Use ONLY predicates listed in 'Available predicates in graph'. "
+        "To filter a specific article, match `?componente sat:hasHeading ?encabezado .` and "
+        "`FILTER (CONTAINS(LCASE(STR(?encabezado)), \"artículo N\") || CONTAINS(LCASE(STR(?encabezado)), \"articulo N\"))`. "
+        "Enumerated list items (such as types, requirements, or lettered sub-items a), b), c)) use `legal:enumerates`."
     )
     message = (
         f"Available prefixes:\n{prefix_lines}\n\n"
