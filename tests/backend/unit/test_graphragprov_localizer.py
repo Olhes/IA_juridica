@@ -4,6 +4,8 @@ from __future__ import annotations
 import pytest
 
 from services.graphragprov.localizer import (
+    build_clause_index,
+    build_heading_index,
     export_rdf_star_ntriples,
     format_occurrence_rdf_star,
     localize_evidence,
@@ -195,3 +197,93 @@ def test_mint_occurrence_token_determinism_and_rdf_star_ntriples_export():
     exported = export_rdf_star_ntriples(graph)
     assert f"# GraphRAGProv RDF-star N-Triples export for pe:ley:28970 (rev:1)" in exported
     assert tok1 in exported
+
+
+def test_clause_index_matches_unindexed_localization_and_heading_index_preserves_numbered_prefix():
+    comp_text = (
+        "1. De acuerdo a lo expresado en la demanda, sin perjuicio de la ley.\n"
+        "El Poder Judicial deberá remitir información periódica en un plazo de 15 días."
+    )
+    plain = localize_evidence(
+        comp_text,
+        "Poder Judicial",
+        "deberá remitir",
+        "información periódica",
+        component_start_in_doc=50,
+        component_id="num1",
+    )
+    idx = build_clause_index(comp_text)
+    indexed = localize_evidence(
+        comp_text,
+        "Poder Judicial",
+        "deberá remitir",
+        "información periódica",
+        component_start_in_doc=50,
+        component_id="num1",
+        clause_index=idx,
+    )
+    assert plain == indexed
+
+    heading_line = comp_text.split("\n", 1)[0]
+    h_idx = build_heading_index(heading_line)
+    assert h_idx is not None
+    h_spans = localize_evidence(
+        heading_line,
+        "1.",
+        "numeral",
+        heading_line,
+        component_start_in_doc=50,
+        component_id="num1",
+        heading_label=heading_line,
+        allow_inferred_subject=True,
+        clause_index=h_idx,
+    )
+    assert h_spans is not None
+    assert h_spans.evidence_span.start == 0
+    assert h_spans.evidence_span.surface_text == heading_line
+    assert h_spans.evidence_span.quality == "exact"
+
+
+def test_large_libro_container_does_not_duplicate_child_articles_and_runs_fast():
+    from services.graphragprov.extractor import DeterministicLegalExtractor
+    import time
+
+    article_body = (
+        "Artículo {i}. El Poder Judicial deberá garantizar la protección integral "
+        "conforme a la Ley N° 30364 en un plazo de 30 días.\n"
+    )
+    articles = [article_body.format(i=i) for i in range(1, 41)]
+    header = "LIBRO SEGUNDO\nParte Especial\n"
+    markdown = header + "".join(articles)
+    components = [
+        {"id": "libro2", "label": "LIBRO SEGUNDO", "kind": "libro", "parent_id": None, "start": 0, "end": len(markdown)},
+    ]
+    cursor = len(header)
+    for idx, body in enumerate(articles, start=1):
+        components.append({
+            "id": f"art{idx}",
+            "label": f"Artículo {idx}",
+            "kind": "article",
+            "parent_id": "libro2",
+            "start": cursor,
+            "end": cursor + len(body),
+        })
+        cursor += len(body)
+
+    doc_payload = {
+        "id": "pe:dl:635",
+        "title": "Código Penal",
+        "editable": True,
+        "edition": {"revision": "rev-perf", "markdown": markdown, "components": components},
+        "versions": [],
+    }
+    t0 = time.perf_counter()
+    graph = DeterministicLegalExtractor().extract(doc_payload)
+    elapsed_ms = (time.perf_counter() - t0) * 1000
+    assert elapsed_ms < 2000
+    libro_semantic = [
+        occ for occ in graph.occurrences
+        if occ.spans.component_id == "libro2" and occ.origin == "deterministic_legal"
+    ]
+    assert libro_semantic == []
+    assert any(occ.spans.component_id == "art1" and occ.origin == "deterministic_legal" for occ in graph.occurrences)

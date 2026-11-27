@@ -9,6 +9,9 @@ import unicodedata
 
 from retrieval.sat_citations import references as extract_sat_references
 from services.graphragprov.localizer import (
+    ClauseIndex,
+    build_clause_index,
+    build_heading_index,
     format_occurrence_rdf_star,
     localize_evidence,
     mint_occurrence_token,
@@ -261,6 +264,30 @@ def _build_source_units(
     return doc_id, revision, source_kind, markdown, units, versions_by_comp
 
 
+def _iter_sentences(text: str) -> list[tuple[int, int, str]]:
+    """Yield trimmed (start, end, sentence) spans matching _SENTENCE_SPLIT_RE boundaries."""
+    result: list[tuple[int, int, str]] = []
+    pos = 0
+    for sep in _SENTENCE_SPLIT_RE.finditer(text):
+        seg_start, seg_end = pos, sep.start()
+        while seg_start < seg_end and text[seg_start].isspace():
+            seg_start += 1
+        while seg_end > seg_start and text[seg_end - 1].isspace():
+            seg_end -= 1
+        if seg_end > seg_start:
+            result.append((seg_start, seg_end, text[seg_start:seg_end]))
+        pos = sep.end()
+    if pos < len(text):
+        seg_start, seg_end = pos, len(text)
+        while seg_start < seg_end and text[seg_start].isspace():
+            seg_start += 1
+        while seg_end > seg_start and text[seg_end - 1].isspace():
+            seg_end -= 1
+        if seg_end > seg_start:
+            result.append((seg_start, seg_end, text[seg_start:seg_end]))
+    return result
+
+
 def _make_occurrence(
     *,
     doc_id: str,
@@ -277,9 +304,12 @@ def _make_occurrence(
     evidence_hint: str | None = None,
     heading_label: str | None = None,
     allow_inferred_subject: bool = False,
+    clause_index: ClauseIndex | None = None,
+    hint_bounds: tuple[int, int] | None = None,
+    text_override: str | None = None,
 ) -> StatementOccurrence | None:
     spans = localize_evidence(
-        unit.text,
+        text_override if text_override is not None else unit.text,
         subject_quote,
         predicate_quote,
         object_quote,
@@ -290,6 +320,8 @@ def _make_occurrence(
         evidence_hint=evidence_hint,
         heading_label=heading_label,
         allow_inferred_subject=allow_inferred_subject,
+        clause_index=clause_index,
+        hint_bounds=hint_bounds,
     )
     if spans is None:
         return None
@@ -487,15 +519,20 @@ class DeterministicLegalExtractor:
             ver = versions_by_comp.get(unit.id, {})
             texts = ver.get("texts") or ()
             text_unit_id = str(texts[0]["id"]) if texts and texts[0].get("id") else None
-            first_line = unit.text.split("\n", 1)[0].strip() or unit.label
+            heading_line_end = unit.text.find("\n")
+            if heading_line_end == -1:
+                heading_line_end = len(unit.text)
+            heading_line_raw = unit.text[:heading_line_end]
+            first_line = heading_line_raw.strip() or unit.label
             heading_quote = first_line[:240]
+            heading_index = build_heading_index(heading_line_raw)
+            heading_text = heading_line_raw if heading_index is not None else unit.text
             comp_term = RDFTerm(
                 kind="iri",
                 value=_component_iri(doc_id, unit.id),
                 label=unit.label,
             )
 
-            # Pass 1: Structural SAT triples grounded to component heading.
             add_occ(
                 _make_occurrence(
                     doc_id=doc_id,
@@ -512,6 +549,8 @@ class DeterministicLegalExtractor:
                     evidence_hint=heading_quote,
                     heading_label=heading_quote,
                     allow_inferred_subject=True,
+                    clause_index=heading_index,
+                    text_override=heading_text,
                 )
             )
             add_occ(
@@ -530,6 +569,8 @@ class DeterministicLegalExtractor:
                     evidence_hint=heading_quote,
                     heading_label=heading_quote,
                     allow_inferred_subject=True,
+                    clause_index=heading_index,
+                    text_override=heading_text,
                 )
             )
             add_occ(
@@ -548,6 +589,8 @@ class DeterministicLegalExtractor:
                     evidence_hint=heading_quote,
                     heading_label=heading_quote,
                     allow_inferred_subject=True,
+                    clause_index=heading_index,
+                    text_override=heading_text,
                 )
             )
             if unit.parent_id and unit.parent_id in units:
@@ -573,6 +616,8 @@ class DeterministicLegalExtractor:
                         evidence_hint=heading_quote,
                         heading_label=heading_quote,
                         allow_inferred_subject=True,
+                        clause_index=heading_index,
+                        text_override=heading_text,
                     )
                 )
 
@@ -596,37 +641,39 @@ class DeterministicLegalExtractor:
                         evidence_hint=heading_quote,
                         heading_label=heading_quote,
                         allow_inferred_subject=True,
+                        clause_index=heading_index,
+                        text_override=heading_text,
                     )
                 )
 
-            # Skip semantic/clause passes on broad structural containers that have child units.
             if unit.id in parent_ids_with_children and unit.kind in (
                 "instrument",
                 "document",
+                "libro",
                 "titulo",
                 "capitulo",
+                "subcapitulo",
                 "seccion",
+                "disposition_group",
             ):
                 continue
 
-            # Pass 2 & 3: Sentence-level normative references and deontic/semantic clauses.
-            for raw_sentence in _SENTENCE_SPLIT_RE.split(unit.text):
-                sentence = raw_sentence.strip()
+            unit_index = build_clause_index(unit.text)
+            for sent_start, sent_end, sentence in _iter_sentences(unit.text):
                 if len(sentence) < 12:
                     continue
+                sent_bounds = (sent_start, sent_end)
 
-                # Pass 2: Normative cross-references.
                 for ref_match in _NORM_REF_RE.finditer(sentence):
                     ref_surface = ref_match.group(1).strip()
-                    # Avoid self-citing the component's own article heading at the start of the line.
                     if ref_match.start() == 0 and sentence.startswith(heading_quote[: len(ref_surface)]):
                         continue
-                    if _AMEND_VERB_RE.search(sentence):
-                        pred_key, pred_label, verb_m = "legal:amends", "legal:amends", _AMEND_VERB_RE.search(sentence)
-                    elif _REPEAL_VERB_RE.search(sentence):
-                        pred_key, pred_label, verb_m = "legal:repeals", "legal:repeals", _REPEAL_VERB_RE.search(sentence)
-                    elif _INCORP_VERB_RE.search(sentence):
-                        pred_key, pred_label, verb_m = "legal:incorporates", "legal:incorporates", _INCORP_VERB_RE.search(sentence)
+                    if (verb_m := _AMEND_VERB_RE.search(sentence)):
+                        pred_key, pred_label = "legal:amends", "legal:amends"
+                    elif (verb_m := _REPEAL_VERB_RE.search(sentence)):
+                        pred_key, pred_label = "legal:repeals", "legal:repeals"
+                    elif (verb_m := _INCORP_VERB_RE.search(sentence)):
+                        pred_key, pred_label = "legal:incorporates", "legal:incorporates"
                     else:
                         pred_key, pred_label, verb_m = "legal:cites", "legal:cites", _CITE_VERB_RE.search(sentence)
                     pred_quote = verb_m.group(0) if verb_m else ref_surface
@@ -646,10 +693,11 @@ class DeterministicLegalExtractor:
                             evidence_hint=sentence,
                             heading_label=heading_quote,
                             allow_inferred_subject=True,
+                            clause_index=unit_index,
+                            hint_bounds=sent_bounds,
                         )
                     )
 
-                # Pass 3a: Numeric deadline extraction (xsd:integer).
                 for dl_match in _DEADLINE_RE.finditer(sentence):
                     num_str = dl_match.group("num")
                     phrase = dl_match.group(0).strip()
@@ -682,10 +730,11 @@ class DeterministicLegalExtractor:
                             evidence_hint=sentence,
                             heading_label=heading_quote,
                             allow_inferred_subject=True,
+                            clause_index=unit_index,
+                            hint_bounds=sent_bounds,
                         )
                     )
 
-                # Pass 3b: Deontic & semantic patterns.
                 for pred_key, rule_id, _desc, pattern in _DEONTIC_RULES:
                     match = pattern.search(sentence)
                     if not match:
@@ -718,6 +767,8 @@ class DeterministicLegalExtractor:
                             evidence_hint=sentence,
                             heading_label=heading_quote,
                             allow_inferred_subject=True,
+                            clause_index=unit_index,
+                            hint_bounds=sent_bounds,
                         )
                     )
 

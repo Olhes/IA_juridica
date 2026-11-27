@@ -135,6 +135,51 @@ def _trim_window(text: str, start: int, end: int) -> tuple[int, int] | None:
     return (start, end)
 
 
+class ClauseIndex:
+    """Per-unit precomputed clause windows and lazy folded/token caches."""
+
+    __slots__ = ("text", "windows", "heading_window", "_folded_cache", "_tokens_cache")
+
+    def __init__(self, text: str, *, windows: list[tuple[int, int]] | None = None) -> None:
+        self.text = text
+        self.windows = windows if windows is not None else _split_clauses(text)
+        heading_line_end = text.find("\n")
+        if heading_line_end == -1:
+            heading_line_end = len(text)
+        self.heading_window = _trim_window(text, 0, heading_line_end)
+        self._folded_cache: dict[tuple[int, int], tuple[str, list[int]]] = {}
+        self._tokens_cache: dict[tuple[int, int], list[tuple[str, int, int]]] = {}
+
+    def folded(self, window: tuple[int, int]) -> tuple[str, list[int]]:
+        cached = self._folded_cache.get(window)
+        if cached is None:
+            cached = _fold_with_map(self.text[window[0] : window[1]])
+            self._folded_cache[window] = cached
+        return cached
+
+    def tokens(self, window: tuple[int, int]) -> list[tuple[str, int, int]]:
+        cached = self._tokens_cache.get(window)
+        if cached is None:
+            segment = self.text[window[0] : window[1]]
+            cached = [
+                (_fold_plain(m.group(0)), m.start(), m.end())
+                for m in _WORD_RE.finditer(segment)
+            ]
+            self._tokens_cache[window] = cached
+        return cached
+
+
+def build_clause_index(component_text: str) -> ClauseIndex:
+    return ClauseIndex(component_text)
+
+
+def build_heading_index(heading_line: str) -> ClauseIndex | None:
+    window = _trim_window(heading_line, 0, len(heading_line))
+    if window is None:
+        return None
+    return ClauseIndex(heading_line, windows=[window])
+
+
 def _find_role_candidates(
     text: str,
     window: tuple[int, int],
@@ -142,6 +187,7 @@ def _find_role_candidates(
     *,
     allow_anchored: bool = True,
     max_hits: int = 8,
+    clause_index: ClauseIndex | None = None,
 ) -> list[CharSpan]:
     """Locate candidate spans inside window via exact -> normalized -> anchored strategies."""
     query = needle.strip()
@@ -162,13 +208,11 @@ def _find_role_candidates(
         seen_bounds.add((g_s, g_e))
         hits.append(CharSpan(start=g_s, end=g_e, surface_text=surface, quality=quality))
 
-    # Stage 1a: exact case-sensitive match
     pos = segment.find(query)
     while pos != -1 and len(hits) < max_hits:
         add_hit(pos, pos + len(query), "exact")
         pos = segment.find(query, pos + 1)
 
-    # Stage 1b: exact case-insensitive same-length match (safe when lower preserves codepoint length)
     if not hits:
         seg_lower = segment.lower()
         q_lower = query.lower()
@@ -178,9 +222,10 @@ def _find_role_candidates(
                 add_hit(pos, pos + len(query), "exact")
                 pos = seg_lower.find(q_lower, pos + 1)
 
-    # Stage 2: folded NFD/diacritic/whitespace-collapsed match via monotonic codepoint map
     if not hits:
-        folded_seg, idx_map = _fold_with_map(segment)
+        folded_seg, idx_map = (
+            clause_index.folded(window) if clause_index is not None else _fold_with_map(segment)
+        )
         folded_q = _fold_plain(query)
         if folded_q:
             pos = folded_seg.find(folded_q)
@@ -194,16 +239,18 @@ def _find_role_candidates(
                 add_hit(orig_start, orig_end, "normalized")
                 pos = folded_seg.find(folded_q, pos + 1)
 
-    # Stage 3: token-anchored fallback for inflected phrases or minor punctuation drift
     if not hits and allow_anchored:
         q_tokens = [_fold_plain(tok) for tok in _WORD_RE.findall(query)]
         q_tokens = [tok for tok in q_tokens if len(tok) >= 3]
         if q_tokens:
-            seg_tokens = [
-                (_fold_plain(m.group(0)), m.start(), m.end())
-                for m in _WORD_RE.finditer(segment)
-            ]
-            # Find shortest contiguous slice in seg_tokens containing all query tokens (or longest prefix).
+            seg_tokens = (
+                clause_index.tokens(window)
+                if clause_index is not None
+                else [
+                    (_fold_plain(m.group(0)), m.start(), m.end())
+                    for m in _WORD_RE.finditer(segment)
+                ]
+            )
             for target_len in (len(q_tokens), max(1, len(q_tokens) - 1)):
                 required = set(q_tokens[:target_len])
                 best_span: tuple[int, int, int] | None = None
@@ -252,6 +299,8 @@ def localize_evidence(
     evidence_hint: str | None = None,
     heading_label: str | None = None,
     allow_inferred_subject: bool = False,
+    clause_index: ClauseIndex | None = None,
+    hint_bounds: tuple[int, int] | None = None,
 ) -> LocalizedSpans | None:
     """Deterministically resolve exact Unicode codepoint spans for (s, p, o) and clause.
 
@@ -262,35 +311,54 @@ def localize_evidence(
     if not component_text or not component_text.strip() or not object_label.strip():
         return None
 
-    windows = _split_clauses(component_text)
+    idx = clause_index if clause_index is not None else ClauseIndex(component_text)
+    windows = idx.windows
     if not windows:
         return None
 
-    # Prioritize windows overlapping evidence_hint when supplied.
+    hint_window_set: set[tuple[int, int]] = set()
     ordered_windows = list(windows)
-    if evidence_hint and evidence_hint.strip():
+    if hint_bounds is not None:
+        trimmed_hint = _trim_window(component_text, hint_bounds[0], hint_bounds[1])
+        if trimmed_hint is not None:
+            prioritized = [
+                w for w in windows if not (w[1] <= trimmed_hint[0] or w[0] >= trimmed_hint[1])
+            ]
+            if trimmed_hint not in prioritized:
+                prioritized.insert(0, trimmed_hint)
+            hint_window_set = set(prioritized)
+            ordered_windows = prioritized + [w for w in windows if w not in hint_window_set]
+    elif evidence_hint and evidence_hint.strip():
         hint_hits = _find_role_candidates(
-            component_text, (0, len(component_text)), evidence_hint, allow_anchored=False, max_hits=4
+            component_text,
+            (0, len(component_text)),
+            evidence_hint,
+            allow_anchored=False,
+            max_hits=4,
+            clause_index=idx,
         )
         if hint_hits:
             hint_span = hint_hits[0]
+            hint_win = (hint_span.start, hint_span.end)
             prioritized = [
                 w for w in windows if not (w[1] <= hint_span.start or w[0] >= hint_span.end)
             ]
-            hint_win = (hint_span.start, hint_span.end)
             if hint_win not in prioritized:
                 prioritized.insert(0, hint_win)
-            ordered_windows = prioritized + [w for w in windows if w not in prioritized]
+            hint_window_set = set(prioritized)
+            ordered_windows = prioritized + [w for w in windows if w not in hint_window_set]
 
-    heading_line_end = component_text.find("\n")
-    if heading_line_end == -1:
-        heading_line_end = len(component_text)
-    heading_window = _trim_window(component_text, 0, heading_line_end)
+    heading_window = idx.heading_window
 
     heading_subject_span: CharSpan | None = None
     if heading_label and heading_window is not None:
         h_hits = _find_role_candidates(
-            component_text, heading_window, heading_label, allow_anchored=True, max_hits=2
+            component_text,
+            heading_window,
+            heading_label,
+            allow_anchored=True,
+            max_hits=2,
+            clause_index=idx,
         )
         if h_hits:
             first = h_hits[0]
@@ -306,16 +374,16 @@ def localize_evidence(
 
     for win_idx, window in enumerate(ordered_windows):
         obj_hits = _find_role_candidates(
-            component_text, window, object_label, allow_anchored=True, max_hits=6
+            component_text, window, object_label, allow_anchored=True, max_hits=6, clause_index=idx
         )
         if not obj_hits:
             continue
 
         subj_hits = _find_role_candidates(
-            component_text, window, subject_label, allow_anchored=True, max_hits=6
+            component_text, window, subject_label, allow_anchored=True, max_hits=6, clause_index=idx
         )
         pred_hits = _find_role_candidates(
-            component_text, window, predicate_label, allow_anchored=True, max_hits=6
+            component_text, window, predicate_label, allow_anchored=True, max_hits=6, clause_index=idx
         )
 
         subj_candidates: list[CharSpan | None]
@@ -350,7 +418,6 @@ def localize_evidence(
                         penalty += 2
                     if p_span is None:
                         penalty += 2
-                    # Prefer narrower enclosing clause windows slightly when span widths tie.
                     window_width = window[1] - window[0]
                     key = (
                         span_width,
@@ -364,8 +431,13 @@ def localize_evidence(
                     if best_key is None or key < best_key:
                         best_key = key
                         best_choice = (window, s_span, p_span, o_span)
-        # Stop scanning broader fallback windows once a tight clause match with exact/normalized roles is found.
         if best_choice is not None and win_idx < len(ordered_windows) - 1:
+            if (
+                hint_window_set
+                and win_idx + 1 >= len(hint_window_set)
+                and best_choice[3].quality == "exact"
+            ):
+                break
             if best_key is not None and best_key[1] <= 2 and best_choice[0] != (0, len(component_text)):
                 break
 
