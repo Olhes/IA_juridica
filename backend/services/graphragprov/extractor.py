@@ -518,6 +518,11 @@ class DeterministicLegalExtractor:
         parent_ids_with_children = {
             u.parent_id for u in units.values() if u.parent_id and u.parent_id in units
         }
+        parent_ids_with_enum_children = {
+            u.parent_id
+            for u in units.values()
+            if u.parent_id and u.parent_id in units and u.kind in ("inciso", "numeral", "subinciso")
+        }
 
         for unit in units.values():
             ver = versions_by_comp.get(unit.id, {})
@@ -778,40 +783,41 @@ class DeterministicLegalExtractor:
                         )
                     )
 
-            line_pos = 0
-            for raw_line in unit.text.splitlines(keepends=True):
-                line_start = line_pos
-                line_end = line_pos + len(raw_line)
-                line_pos = line_end
-                if line_start < heading_line_end:
-                    continue
-                enum_m = _ENUM_ITEM_RE.match(raw_line)
-                if not enum_m:
-                    continue
-                marker = enum_m.group("marker").strip()
-                item_body = enum_m.group("body").strip().rstrip(".;")
-                if len(item_body) < 4:
-                    continue
-                add_occ(
-                    _make_occurrence(
-                        doc_id=doc_id,
-                        unit=unit,
-                        text_unit_id=text_unit_id,
-                        subject=comp_term,
-                        predicate=_predicate_term("legal:enumerates", "legal:enumerates"),
-                        obj=RDFTerm(kind="literal", value=item_body, label=item_body, language="es"),
-                        subject_quote=unit.label,
-                        predicate_quote=marker,
-                        object_quote=item_body,
-                        origin="deterministic_legal",
-                        rule_id="legal-enum-v1",
-                        evidence_hint=raw_line.strip(),
-                        heading_label=heading_quote,
-                        allow_inferred_subject=True,
-                        clause_index=unit_index,
-                        hint_bounds=(line_start, line_end),
+            if unit.id not in parent_ids_with_enum_children:
+                line_pos = 0
+                for raw_line in unit.text.splitlines(keepends=True):
+                    line_start = line_pos
+                    line_end = line_pos + len(raw_line)
+                    line_pos = line_end
+                    if line_start < heading_line_end:
+                        continue
+                    enum_m = _ENUM_ITEM_RE.match(raw_line)
+                    if not enum_m:
+                        continue
+                    marker = enum_m.group("marker").strip()
+                    item_body = enum_m.group("body").strip().rstrip(".;")
+                    if len(item_body) < 4:
+                        continue
+                    add_occ(
+                        _make_occurrence(
+                            doc_id=doc_id,
+                            unit=unit,
+                            text_unit_id=text_unit_id,
+                            subject=comp_term,
+                            predicate=_predicate_term("legal:enumerates", "legal:enumerates"),
+                            obj=RDFTerm(kind="literal", value=item_body, label=item_body, language="es"),
+                            subject_quote=unit.label,
+                            predicate_quote=marker,
+                            object_quote=item_body,
+                            origin="deterministic_legal",
+                            rule_id="legal-enum-v1",
+                            evidence_hint=raw_line.strip(),
+                            heading_label=heading_quote,
+                            allow_inferred_subject=True,
+                            clause_index=unit_index,
+                            hint_bounds=(line_start, line_end),
+                        )
                     )
-                )
 
         occ_tuple = tuple(occurrences)
         by_token = {occ.token: idx for idx, occ in enumerate(occ_tuple)}

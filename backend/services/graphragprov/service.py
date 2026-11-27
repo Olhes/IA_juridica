@@ -42,12 +42,20 @@ def _node_id_for_term(term: RDFTerm) -> str:
 
 
 def build_subgraph(occurrences: Sequence[StatementOccurrence]) -> dict[str, Any]:
-    """Build node/edge SVG subgraph DTO with deterministic parallel_index for curved edges."""
+    """Build node/edge SVG subgraph DTO ordered by document position with deterministic parallel_index."""
+    ordered = sorted(
+        occurrences,
+        key=lambda occ: (
+            occ.spans.doc_evidence_span.start,
+            occ.spans.doc_evidence_span.end,
+            occ.token,
+        ),
+    )
     nodes_by_id: dict[str, dict[str, Any]] = {}
     pair_groups: dict[tuple[str, str], list[int]] = defaultdict(list)
     raw_edges: list[dict[str, Any]] = []
 
-    for occ in occurrences:
+    for occ in ordered:
         src_id = _node_id_for_term(occ.subject)
         dst_id = _node_id_for_term(occ.object)
         if src_id not in nodes_by_id:
@@ -334,11 +342,21 @@ class ProvenanceWorkspaceService:
             occ_map[tok] = occ.to_dict()
             referenced_unit_ids.add(occ.spans.component_id)
 
+        referenced_occs.sort(
+            key=lambda occ: (
+                occ.spans.doc_evidence_span.start,
+                occ.spans.doc_evidence_span.end,
+                occ.token,
+            )
+        )
         if referenced_unit_ids:
+            ordered_unit_ids = sorted(
+                (uid for uid in referenced_unit_ids if uid in graph.source_units),
+                key=lambda uid: (graph.source_units[uid].global_start, uid),
+            )
             units_dto = {
                 uid: graph.source_units[uid].to_dict()
-                for uid in sorted(referenced_unit_ids)
-                if uid in graph.source_units
+                for uid in ordered_unit_ids
             }
         else:
             units_dto = {uid: unit.to_dict() for uid, unit in graph.source_units.items()}
