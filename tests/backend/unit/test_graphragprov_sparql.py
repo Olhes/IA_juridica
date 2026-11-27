@@ -1,6 +1,8 @@
 """Unit tests for the pure-Python SPARQL SELECT parser and N[X] provenance evaluator."""
 from __future__ import annotations
 
+import pickle
+
 import pytest
 
 from services.graphragprov.localizer import format_occurrence_rdf_star, localize_evidence, mint_occurrence_token
@@ -140,6 +142,157 @@ def test_optional_preserves_unmatched_left_rows_and_multiplies_matched_rows():
     assert r1.bindings["plazo"].value == "30"
     assert r1.bindings["proh"] is None
     assert len(r1.polynomial.monomials[0].factors) == 1
+
+
+@pytest.mark.parametrize("selected_deadline, matches", [(15, True), (30, False)])
+def test_optional_filter_uses_the_merged_binding_before_choosing_a_witness(selected_deadline, matches):
+    graph = _build_fixture_graph()
+    query = f"""
+    PREFIX legal: <{LEGAL}>
+    SELECT ?ent ?plazo ?proh WHERE {{
+      ?ent legal:setsDeadline ?plazo .
+      OPTIONAL {{
+        ?ent legal:prohibits ?proh .
+        FILTER (?plazo = {selected_deadline})
+      }}
+    }}
+    ORDER BY ASC(?plazo)
+    """
+    result = evaluate_sparql(graph, query)
+    deadline, prohibition, other_deadline = (
+        graph.occurrences[index].token for index in (2, 3, 5)
+    )
+
+    assert result.variables == ("ent", "plazo", "proh")
+    assert len(result.rows) == 2
+    matched, unmatched = result.rows
+    assert matched.bindings["plazo"].value == "15"
+    prohibition_value = matched.bindings["proh"]
+    assert (prohibition_value.value if prohibition_value else None) == (
+        "cobros indebidos" if matches else None
+    )
+    assert matched.polynomial.total_multiplicity == 1
+    assert set(matched.polynomial.witness_tokens) == (
+        {deadline, prohibition} if matches else {deadline}
+    )
+    assert unmatched.bindings["plazo"].value == "30"
+    assert unmatched.bindings["proh"] is None
+    assert unmatched.polynomial.total_multiplicity == 1
+    assert unmatched.polynomial.witness_tokens == (other_deadline,)
+
+
+@pytest.mark.parametrize(
+    "condition, message",
+    [
+        ('REGEX(STR(?proh), "[")', "Invalid REGEX pattern: unterminated character set at position 0"),
+        ("STR()", "STR() expects 1 argument"),
+    ],
+)
+@pytest.mark.parametrize("deadline", [15, 30])
+def test_optional_rejects_malformed_filters_with_or_without_compatible_rows(
+    condition, message, deadline,
+):
+    graph = _build_fixture_graph()
+    before = pickle.dumps(graph)
+    query = f"""
+    PREFIX legal: <{LEGAL}>
+    SELECT ?ent ?proh WHERE {{
+      ?ent legal:setsDeadline {deadline} .
+      OPTIONAL {{
+        ?ent legal:prohibits ?proh .
+        FILTER ({condition})
+      }}
+    }}
+    """
+    with pytest.raises(SparqlSyntaxError) as exc:
+        evaluate_sparql(graph, query)
+    assert str(exc.value) == message
+    assert pickle.dumps(graph) == before
+
+
+@pytest.mark.parametrize(
+    "optional, outer, limit, expected",
+    [
+        ('FILTER (?plazo >= 15) {right} FILTER (LANG(?proh) = "es")',
+         "", "", [(15, True), (30, False)]),
+        ('{right} FILTER (?plazo >= 16) FILTER (LANG(?proh) = "es")',
+         "", "", [(15, False), (30, False)]),
+        ("{right}", "", "", [(15, True), (30, False)]),
+        ("{{ {right} FILTER (BOUND(?plazo)) }}",
+         "", "", [(15, False), (30, False)]),
+        ("{right}", "FILTER (BOUND(?proh))", "", [(15, True)]),
+        ("FILTER (?plazo = 15)", "", "", [(15, False), (30, False)]),
+        ("{right} FILTER (?plazo = 15)", "", "LIMIT 0", []),
+    ],
+)
+def test_optional_scope_preserves_exact_witnesses(optional, outer, limit, expected):
+    graph = _build_fixture_graph()
+    right = "?ent legal:prohibits ?proh ."
+    query = f"""
+    PREFIX legal: <{LEGAL}>
+    SELECT ?plazo ?proh WHERE {{
+      ?ent legal:setsDeadline ?plazo .
+      OPTIONAL {{ {optional.format(right=right)} }}
+      {outer}
+    }}
+    ORDER BY ?plazo
+    {limit}
+    """
+    result = evaluate_sparql(graph, query)
+    assert result.variables == ("plazo", "proh")
+    assert len(result.rows) == len(expected)
+    deadlines = {
+        int(occ.object.value): occ.token
+        for occ in graph.occurrences
+        if occ.predicate.value == LEGAL + "setsDeadline"
+    }
+    prohibition, = (
+        occ for occ in graph.occurrences if occ.predicate.value == LEGAL + "prohibits"
+    )
+    for row, (deadline, matched) in zip(result.rows, expected, strict=True):
+        assert row.bindings["plazo"].value == str(deadline)
+        assert row.bindings["proh"] == (prohibition.object if matched else None)
+        tokens = [deadlines[deadline], prohibition.token] if matched else [deadlines[deadline]]
+        monomial, = row.polynomial.monomials
+        assert monomial.coeff == row.polynomial.total_multiplicity == 1
+        assert monomial.factors == tuple((token, 1) for token in sorted(tokens))
+        for token in tokens:
+            occ = graph.occurrences[graph.by_token[token]]
+            span = occ.spans.doc_evidence_span
+            text = graph.source_units[occ.passage_id].text
+            assert text[span.start:span.end] == span.surface_text
+
+
+def test_conditional_optional_keeps_both_occurrences_after_distinct_projection():
+    graph = _build_fixture_graph()
+    query = f"""
+    PREFIX sat: <{SAT}>
+    PREFIX legal: <{LEGAL}>
+    SELECT DISTINCT ?ent WHERE {{
+      ?norm sat:hasComponent ?article .
+      OPTIONAL {{
+        ?article legal:obligates ?ent .
+        FILTER (ISIRI(?norm))
+        FILTER (?ent = <{ENTITY}pj>)
+      }}
+    }}
+    """
+    row, = evaluate_sparql(graph, query).rows
+    component, = (
+        occ.token for occ in graph.occurrences
+        if occ.predicate.value == SAT + "hasComponent"
+    )
+    obligations = [
+        occ.token for occ in graph.occurrences
+        if occ.predicate.value == LEGAL + "obligates"
+    ]
+    assert row.bindings["ent"].value == ENTITY + "pj"
+    assert row.polynomial.total_multiplicity == 2
+    assert len(row.polynomial.monomials) == 2
+    assert {(m.coeff, m.factors) for m in row.polynomial.monomials} == {
+        (1, tuple((token, 1) for token in sorted((component, obligation))))
+        for obligation in obligations
+    }
 
 
 def test_union_sums_provenance_on_matching_bindings():

@@ -99,6 +99,7 @@ class JoinPattern(GraphPattern):
 class OptionalPattern(GraphPattern):
     left: GraphPattern
     right: GraphPattern
+    conditions: tuple[FilterExpr, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -143,6 +144,55 @@ class FilterBinary(FilterExpr):
 class FilterCall(FilterExpr):
     name: str
     args: tuple[FilterExpr, ...]
+
+
+def _validate_filter_call(call: FilterCall) -> None:
+    name, args = call.name, call.args
+    if name == "BOUND":
+        if len(args) != 1 or not isinstance(args[0], FilterVar):
+            raise SparqlSyntaxError("BOUND() expects a single ?variable")
+    elif name == "REGEX":
+        if len(args) not in (2, 3):
+            raise SparqlSyntaxError("REGEX() expects 2 or 3 arguments")
+    elif name in ("STR", "LCASE", "UCASE", "ISIRI", "ISURI", "ISLITERAL", "LANG", "DATATYPE"):
+        if len(args) != 1:
+            raise SparqlSyntaxError(f"{name}() expects 1 argument")
+    elif name in ("CONTAINS", "STRSTARTS", "STRENDS"):
+        if len(args) != 2:
+            raise SparqlSyntaxError(f"{name}() expects 2 arguments")
+    else:
+        raise SparqlSyntaxError(f"Unsupported FILTER function {name!r}")
+
+
+def _compile_regex(pattern: str, flags: str) -> re.Pattern[str]:
+    regex_flags = 0
+    if "i" in flags:
+        regex_flags |= re.IGNORECASE
+    if "m" in flags:
+        regex_flags |= re.MULTILINE
+    if "s" in flags:
+        regex_flags |= re.DOTALL
+    try:
+        return re.compile(pattern, regex_flags)
+    except re.error as exc:
+        raise SparqlSyntaxError(f"Invalid REGEX pattern: {exc}") from exc
+
+
+def _validate_optional_conditions(conditions: tuple[FilterExpr, ...]) -> None:
+    pending = list(reversed(conditions))
+    while pending:
+        expr = pending.pop()
+        if isinstance(expr, FilterUnary):
+            pending.append(expr.operand)
+        elif isinstance(expr, FilterBinary):
+            pending.extend((expr.right, expr.left))
+        elif isinstance(expr, FilterCall):
+            _validate_filter_call(expr)
+            if expr.name == "REGEX" and isinstance(expr.args[1], FilterConst):
+                flags = expr.args[2] if len(expr.args) == 3 else None
+                flag_text = flags.term.value if isinstance(flags, FilterConst) else ""
+                _compile_regex(expr.args[1].term.value, flag_text)
+            pending.extend(reversed(expr.args))
 
 
 
@@ -394,7 +444,7 @@ def parse_sparql(query: str, *, limits: EvalLimits = EvalLimits()) -> SparqlQuer
         return FilterConst(term_or_var.term)
 
 
-    def parse_group_pattern(depth: int) -> GraphPattern:
+    def parse_group_body(depth: int) -> tuple[GraphPattern, tuple[FilterExpr, ...]]:
         if depth > limits.max_ast_depth:
             raise SparqlSafetyError("SPARQL graph pattern exceeds max AST depth")
         consume("PUNCT", "{")
@@ -433,9 +483,10 @@ def parse_sparql(query: str, *, limits: EvalLimits = EvalLimits()) -> SparqlQuer
             if is_kw("OPTIONAL"):
                 flush_triples()
                 consume()
-                opt_right = parse_group_pattern(depth + 1)
+                opt_right, conditions = parse_group_body(depth + 1)
+                _validate_optional_conditions(conditions)
                 left_pat = current if current is not None else BgpPattern(())
-                current = OptionalPattern(left_pat, opt_right)
+                current = OptionalPattern(left_pat, opt_right, conditions)
                 continue
             if tok.kind == "PUNCT" and tok.value == "{":
                 flush_triples()
@@ -474,6 +525,10 @@ def parse_sparql(query: str, *, limits: EvalLimits = EvalLimits()) -> SparqlQuer
 
         flush_triples()
         result: GraphPattern = current if current is not None else BgpPattern(())
+        return result, tuple(filters)
+
+    def parse_group_pattern(depth: int) -> GraphPattern:
+        result, filters = parse_group_body(depth)
         for fexpr in filters:
             result = FilterPattern(result, fexpr)
         return result
@@ -711,75 +766,45 @@ def _eval_filter(
     if isinstance(expr, FilterCall):
         name = expr.name
         if name == "BOUND":
-            if len(expr.args) != 1 or not isinstance(expr.args[0], FilterVar):
-                raise SparqlSyntaxError("BOUND() expects a single ?variable")
-            return binding.get(expr.args[0].name) is not None
+            _validate_filter_call(expr)
+            arg = expr.args[0]
+            assert isinstance(arg, FilterVar)
+            return binding.get(arg.name) is not None
         evaluated = [_eval_filter(arg, binding, limits) for arg in expr.args]
+        _validate_filter_call(expr)
         if name == "STR":
-            if len(evaluated) != 1:
-                raise SparqlSyntaxError("STR() expects 1 argument")
             text = _to_str(evaluated[0])
             return RDFTerm(kind="literal", value=text, label=text, datatype=XSD_STRING_IRI)
         if name == "LCASE":
-            if len(evaluated) != 1:
-                raise SparqlSyntaxError("LCASE() expects 1 argument")
             text = _to_str(evaluated[0]).lower()
             return RDFTerm(kind="literal", value=text, label=text, datatype=XSD_STRING_IRI)
         if name == "UCASE":
-            if len(evaluated) != 1:
-                raise SparqlSyntaxError("UCASE() expects 1 argument")
             text = _to_str(evaluated[0]).upper()
             return RDFTerm(kind="literal", value=text, label=text, datatype=XSD_STRING_IRI)
         if name == "CONTAINS":
-            if len(evaluated) != 2:
-                raise SparqlSyntaxError("CONTAINS() expects 2 arguments")
             return _to_str(evaluated[1]) in _to_str(evaluated[0])
         if name == "STRSTARTS":
-            if len(evaluated) != 2:
-                raise SparqlSyntaxError("STRSTARTS() expects 2 arguments")
             return _to_str(evaluated[0]).startswith(_to_str(evaluated[1]))
         if name == "STRENDS":
-            if len(evaluated) != 2:
-                raise SparqlSyntaxError("STRENDS() expects 2 arguments")
             return _to_str(evaluated[0]).endswith(_to_str(evaluated[1]))
         if name == "REGEX":
-            if len(evaluated) not in (2, 3):
-                raise SparqlSyntaxError("REGEX() expects 2 or 3 arguments")
             target = _to_str(evaluated[0])
             pat = _to_str(evaluated[1])
             if len(pat) > limits.max_regex_len:
                 raise SparqlSafetyError("REGEX pattern exceeds safety length")
             if _NESTED_QUANTIFIER_RE.search(pat):
                 raise SparqlSafetyError("Unsafe nested-quantifier REGEX pattern rejected")
-            flags_str = _to_str(evaluated[2]) if len(evaluated) == 3 else ""
-            flags = 0
-            if "i" in flags_str:
-                flags |= re.IGNORECASE
-            if "m" in flags_str:
-                flags |= re.MULTILINE
-            if "s" in flags_str:
-                flags |= re.DOTALL
-            try:
-                return bool(re.search(pat, target, flags))
-            except re.error as exc:
-                raise SparqlSyntaxError(f"Invalid REGEX pattern: {exc}") from exc
+            flags = _to_str(evaluated[2]) if len(evaluated) == 3 else ""
+            return bool(_compile_regex(pat, flags).search(target))
         if name in ("ISIRI", "ISURI"):
-            if len(evaluated) != 1:
-                raise SparqlSyntaxError(f"{name}() expects 1 argument")
             return isinstance(evaluated[0], RDFTerm) and evaluated[0].kind == "iri"
         if name == "ISLITERAL":
-            if len(evaluated) != 1:
-                raise SparqlSyntaxError("ISLITERAL() expects 1 argument")
             return isinstance(evaluated[0], RDFTerm) and evaluated[0].kind == "literal"
         if name == "LANG":
-            if len(evaluated) != 1:
-                raise SparqlSyntaxError("LANG() expects 1 argument")
             val = evaluated[0]
             lang = val.language if isinstance(val, RDFTerm) and val.language else ""
             return RDFTerm(kind="literal", value=lang, label=lang or "none", datatype=XSD_STRING_IRI)
         if name == "DATATYPE":
-            if len(evaluated) != 1:
-                raise SparqlSyntaxError("DATATYPE() expects 1 argument")
             val = evaluated[0]
             if not isinstance(val, RDFTerm) or val.kind != "literal":
                 return None
@@ -967,8 +992,11 @@ def evaluate_sparql(
                 matched_any = False
                 for b_r, p_r in right_rows:
                     bump_work()
-                    if _compatible(b_l, b_r):
-                        out.append((_merge_bindings(b_l, b_r), semiring_mul(p_l, p_r)))
+                    if not _compatible(b_l, b_r):
+                        continue
+                    merged = _merge_bindings(b_l, b_r)
+                    if all(_ebv(_eval_filter(expr, merged, limits)) for expr in pattern.conditions):
+                        out.append((merged, semiring_mul(p_l, p_r)))
                         matched_any = True
                 if not matched_any:
                     out.append((dict(b_l), semiring_mul(p_l, one())))
