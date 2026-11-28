@@ -25,7 +25,6 @@ from services.graphragprov.models import (
 )
 from services.graphragprov.nl_sparql import (
     PROVENANCE_TEMPLATES,
-    compile_nl_to_sparql_cohere,
     compile_nl_to_sparql_deterministic,
 )
 from services.graphragprov.semiring import (
@@ -88,7 +87,6 @@ __all__ = [
     "StatementOccurrence",
     "atom",
     "build_subgraph",
-    "compile_nl_to_sparql_cohere",
     "compile_nl_to_sparql_deterministic",
     "evaluate_sparql",
     "expand_to_polynomial",

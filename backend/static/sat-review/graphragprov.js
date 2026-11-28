@@ -85,6 +85,8 @@
       showNpcs: false,
       zoom: 1,
       baseViewBox: { width: 760, height: 320 },
+      graphScopeSource: null,
+      graphFocus: '',
       loadedDocSignature: '',
       busy: false,
       active: false,
@@ -149,20 +151,10 @@
       refs.nlInput.setAttribute('aria-label', 'Pregunta en lenguaje natural');
       refs.nlInput.placeholder = 'Pregunta en lenguaje natural (ej. ¿Qué obligaciones o plazos establece la norma?)';
 
-      refs.nlMode = el('select');
-      refs.nlMode.id = 'prov-nl-mode';
-      refs.nlMode.setAttribute('aria-label', 'Compilador NL a SPARQL');
-      var optNlDet = el('option', 'Compilador: Determinista');
-      optNlDet.value = 'deterministic';
-      refs.optCohereNl = el('option', 'Compilador: Cohere LLM');
-      refs.optCohereNl.value = 'cohere';
-      refs.optCohereNl.disabled = true;
-      refs.nlMode.append(optNlDet, refs.optCohereNl);
-
       refs.nlRunBtn = el('button', 'Compilar y ejecutar');
       refs.nlRunBtn.type = 'button';
       refs.nlRunBtn.id = 'prov-nl-run-btn';
-      nlRow.append(refs.nlInput, refs.nlMode, refs.nlRunBtn);
+      nlRow.append(refs.nlInput, refs.nlRunBtn);
       queryCard.append(nlRow);
 
       var sparqlLabel = el('label', 'Consulta SPARQL SELECT editable');
@@ -185,7 +177,6 @@
       refs.warnings.id = 'prov-warnings';
       refs.warnings.hidden = true;
       queryCard.append(refs.warnings);
-      shell.append(queryCard);
 
       var grid = el('div', undefined, 'prov-grid');
 
@@ -216,11 +207,29 @@
       refs.resultsTable.id = 'prov-results-table';
       tableWrap.append(refs.resultsTable);
       ansCard.append(tableWrap);
-      grid.append(ansCard);
+      grid.append(queryCard, ansCard);
 
       var graphCard = el('div', undefined, 'ws-card');
       var graphHead = el('div', undefined, 'ws-card-head');
       graphHead.append(el('h3', 'Grafo de proveniencia RDF-star'));
+      refs.graphExpand = el('button', 'Pantalla completa');
+      refs.graphExpand.type = 'button';
+      refs.graphExpand.id = 'prov-graph-expand';
+      refs.graphExpand.setAttribute('aria-haspopup', 'dialog');
+      refs.graphExpand.setAttribute('aria-controls', 'prov-graph-dialog');
+      graphHead.append(refs.graphExpand);
+      graphCard.append(graphHead);
+      refs.graphHome = graphCard;
+      refs.graphBody = el('div', undefined, 'prov-graph-body');
+      var graphToolbar = el('div', undefined, 'prov-graph-toolbar');
+      var focusLabel = el('label', 'Enfocar nodo');
+      focusLabel.htmlFor = 'prov-graph-focus';
+      refs.graphFocus = el('select');
+      refs.graphFocus.id = 'prov-graph-focus';
+      focusLabel.append(refs.graphFocus);
+      refs.graphCount = el('span', '', 'prov-graph-count');
+      refs.graphCount.id = 'prov-graph-count';
+      refs.graphCount.setAttribute('role', 'status');
       var zoomControls = el('div', undefined, 'ws-inline-controls');
       refs.zoomOutBtn = el('button', '−');
       refs.zoomOutBtn.type = 'button';
@@ -234,25 +243,28 @@
       refs.zoomResetBtn.type = 'button';
       refs.zoomResetBtn.id = 'prov-zoom-reset';
       zoomControls.append(refs.zoomOutBtn, refs.zoomInBtn, refs.zoomResetBtn);
-      graphHead.append(zoomControls);
-      graphCard.append(graphHead);
+      graphToolbar.append(focusLabel, refs.graphCount, zoomControls);
+      refs.graphBody.append(graphToolbar);
 
-      var svgWrap = el('div', undefined, 'prov-svg-wrap');
+      refs.graphViewport = el('div', undefined, 'prov-svg-wrap');
+      refs.graphViewport.tabIndex = 0;
+      refs.graphViewport.setAttribute('role', 'region');
+      refs.graphViewport.setAttribute('aria-label', 'Área desplazable del grafo');
       refs.graphSvg = svgEl('svg', {
         id: 'prov-graph-svg',
         class: 'prov-svg',
         viewBox: '0 0 760 320',
-        role: 'img',
+        role: 'group',
         'aria-label': 'Grafo de tripletas con proveniencia RDF-star',
       });
-      svgWrap.append(refs.graphSvg);
-      graphCard.append(svgWrap);
+      refs.graphViewport.append(refs.graphSvg);
+      refs.graphBody.append(refs.graphViewport);
 
       refs.edgeSummary = el('div', 'Selecciona un término del polinomio, una arista del grafo o un fragmento resaltado.', 'prov-edge-summary');
       refs.edgeSummary.id = 'prov-edge-summary';
-      graphCard.append(refs.edgeSummary);
-      grid.append(graphCard);
-      shell.append(grid);
+      refs.graphBody.append(refs.edgeSummary);
+      graphCard.append(refs.graphBody);
+      shell.append(graphCard, grid);
 
       var passageCard = el('div', undefined, 'ws-card');
       var passageHead = el('div', undefined, 'ws-card-head');
@@ -287,6 +299,8 @@
       refs.passage.id = 'prov-passage';
       passageCard.append(refs.passage);
       shell.append(passageCard);
+      refs.passageCard = passageCard;
+      refs.passageHome = shell;
 
       var verifier = el('details', undefined, 'prov-verifier-details');
       verifier.append(el('summary', 'Verificador de polinomios NPCS (N[X])'));
@@ -308,6 +322,23 @@
       vBody.append(vLabel, vActions, refs.verifierOutput);
       verifier.append(vBody);
       shell.append(verifier);
+      refs.passageNext = verifier;
+
+      refs.graphDialog = el('dialog', undefined, 'prov-graph-dialog');
+      refs.graphDialog.id = 'prov-graph-dialog';
+      refs.graphDialog.setAttribute('aria-labelledby', 'prov-graph-dialog-title');
+      var dialogHeader = el('header', undefined, 'ws-card-head');
+      var dialogTitle = el('h1', 'Grafo y evidencia');
+      dialogTitle.id = 'prov-graph-dialog-title';
+      refs.graphClose = el('button', 'Salir de pantalla completa');
+      refs.graphClose.type = 'button';
+      refs.graphClose.id = 'prov-graph-close';
+      refs.graphClose.autofocus = true;
+      dialogHeader.append(dialogTitle, refs.graphClose);
+      refs.graphDialogBody = el('div', undefined, 'prov-graph-dialog-body');
+      refs.graphDialog.append(dialogHeader, refs.graphDialogBody);
+      shell.append(refs.graphDialog);
+      refs.graphExpand.hidden = typeof refs.graphDialog.showModal !== 'function';
 
       root.append(shell);
       bindEvents();
@@ -349,21 +380,15 @@
       var caps = state.capabilities;
       var cohereOk = Boolean(caps && caps.cohere_available);
       refs.optCohereExt.disabled = !cohereOk;
-      refs.optCohereNl.disabled = !cohereOk;
       var reason = cohereOk
         ? 'Disponible con Cohere (' + (caps.cohere_model || 'modelo configurado') + ')'
         : 'COHERE_API_KEY no configurada en el servidor; modo determinista disponible sin conexión.';
       refs.optCohereExt.title = reason;
-      refs.optCohereNl.title = reason;
       refs.optCohereExt.textContent = cohereOk
         ? 'Extracción: Cohere híbrido'
         : 'Extracción: Cohere híbrido (sin API key)';
-      refs.optCohereNl.textContent = cohereOk
-        ? 'Compilador: Cohere LLM'
-        : 'Compilador: Cohere LLM (sin API key)';
-      if (!cohereOk) {
-        if (refs.extractionMode.value === 'hybrid_cohere') refs.extractionMode.value = 'deterministic';
-        if (refs.nlMode.value === 'cohere') refs.nlMode.value = 'deterministic';
+      if (!cohereOk && refs.extractionMode.value === 'hybrid_cohere') {
+        refs.extractionMode.value = 'deterministic';
       }
     }
 
@@ -607,6 +632,47 @@
       return { nodes: [], edges: [] };
     }
 
+    function refreshGraphScope(subgraph) {
+      if (state.graphScopeSource === subgraph) return;
+      state.graphScopeSource = subgraph;
+      state.graphFocus = '';
+      var degrees = new Map();
+      subgraph.edges.forEach(function (edge) {
+        degrees.set(edge.source, (degrees.get(edge.source) || 0) + 1);
+        if (edge.target !== edge.source) degrees.set(edge.target, (degrees.get(edge.target) || 0) + 1);
+      });
+      var all = el('option', 'Todas las relaciones');
+      all.value = '';
+      refs.graphFocus.replaceChildren(all);
+      var connected = subgraph.nodes.filter(function (node) { return degrees.has(node.id); });
+      connected.sort(function (a, b) { return String(a.label || a.id).localeCompare(b.label || b.id); });
+      connected.forEach(function (node) {
+        var option = el('option', (node.label || node.id) + ' (' + degrees.get(node.id) + ')');
+        option.value = node.id;
+        refs.graphFocus.append(option);
+      });
+      if (subgraph.edges.length > 40) {
+        var first = subgraph.edges[0];
+        var focus = degrees.get(first.source) <= degrees.get(first.target) ? first.source : first.target;
+        if (degrees.get(focus) < subgraph.edges.length) state.graphFocus = focus;
+      }
+      refs.graphFocus.value = state.graphFocus;
+      refs.graphFocus.disabled = !connected.length;
+      state.zoom = 1;
+    }
+
+    function touchesFocus(edge) {
+      return edge.source === state.graphFocus || edge.target === state.graphFocus;
+    }
+
+    function visibleSubgraph(subgraph) {
+      if (!state.graphFocus) return subgraph;
+      var edges = subgraph.edges.filter(touchesFocus);
+      var incident = new Set();
+      edges.forEach(function (edge) { incident.add(edge.source); incident.add(edge.target); });
+      return { nodes: subgraph.nodes.filter(function (node) { return incident.has(node.id); }), edges: edges };
+    }
+
     function computeGraphLayout(subgraph) {
       var nodes = subgraph.nodes || [];
       var edges = subgraph.edges || [];
@@ -635,13 +701,6 @@
       }
 
       var activeCols = cols.filter(function (c) { return c.length > 0; });
-      for (var ci = 0; ci < activeCols.length; ci++) {
-        activeCols[ci].sort(function (a, b) {
-          var degDiff = ((outDeg.get(b.id) || 0) + (inDeg.get(b.id) || 0)) -
-            ((outDeg.get(a.id) || 0) + (inDeg.get(a.id) || 0));
-          return degDiff || String(a.id).localeCompare(String(b.id));
-        });
-      }
 
       var nodeW = 168;
       var nodeH = 34;
@@ -656,12 +715,12 @@
 
       var positions = new Map();
       var totalH = Math.max(290, padY * 2 + maxRows * rowGap);
-      var totalW = Math.max(760, padX * 2 + Math.max(1, activeCols.length - 1) * colGap + nodeW);
+      var totalW = padX * 2 + Math.max(0, activeCols.length - 1) * colGap + nodeW;
 
       for (var cIdx = 0; cIdx < activeCols.length; cIdx++) {
         var colNodes = activeCols[cIdx];
         var colHeight = colNodes.length * rowGap;
-        var startY = Math.max(padY, (totalH - colHeight) / 2);
+        var startY = edges.length > 40 ? padY : Math.max(padY, (totalH - colHeight) / 2);
         var x = padX + cIdx * colGap;
         for (var rIdx = 0; rIdx < colNodes.length; rIdx++) {
           var y = startY + rIdx * rowGap;
@@ -679,17 +738,26 @@
       return { positions: positions, width: totalW, height: totalH };
     }
 
-    function applySvgZoom() {
-      var w = Math.round(state.baseViewBox.width / state.zoom);
-      var h = Math.round(state.baseViewBox.height / state.zoom);
-      var x = Math.round((state.baseViewBox.width - w) / 2);
-      var y = Math.round((state.baseViewBox.height - h) / 2);
-      refs.graphSvg.setAttribute('viewBox', x + ' ' + y + ' ' + w + ' ' + h);
+    function applySvgZoom(preserveCenter) {
+      var viewport = refs.graphViewport;
+      var centerX = (viewport.scrollLeft + viewport.clientWidth / 2) / (Number(refs.graphSvg.getAttribute('width')) || 1);
+      var centerY = (viewport.scrollTop + viewport.clientHeight / 2) / (Number(refs.graphSvg.getAttribute('height')) || 1);
+      var w = Math.max(1, Math.round(state.baseViewBox.width * state.zoom));
+      var h = Math.max(1, Math.round(state.baseViewBox.height * state.zoom));
+      refs.graphSvg.setAttribute('viewBox', '0 0 ' + state.baseViewBox.width + ' ' + state.baseViewBox.height);
+      refs.graphSvg.setAttribute('width', w);
+      refs.graphSvg.setAttribute('height', h);
+      viewport.scrollLeft = preserveCenter ? centerX * w - viewport.clientWidth / 2 : 0;
+      viewport.scrollTop = preserveCenter ? centerY * h - viewport.clientHeight / 2 : 0;
     }
 
     function renderSvgGraph() {
       refs.graphSvg.replaceChildren();
-      var subgraph = activeSubgraph();
+      var fullGraph = activeSubgraph();
+      refreshGraphScope(fullGraph);
+      var subgraph = visibleSubgraph(fullGraph);
+      refs.graphCount.textContent = subgraph.edges.length + ' de ' + fullGraph.edges.length + ' relaciones';
+      refs.graphSvg.toggleAttribute('data-dense', subgraph.edges.length > 40);
       if (!subgraph.nodes.length) {
         state.baseViewBox = { width: 760, height: 220 };
         applySvgZoom();
@@ -766,7 +834,7 @@
             var dist = Math.hypot(dx, dy) || 1;
             var nx = -dy / dist;
             var ny = dx / dist;
-            var curve = offsetFactor * 36;
+            var curve = offsetFactor * Math.min(36, 180 / pCount);
             var cx = mx + nx * curve;
             var cy = my + ny * curve;
             d = 'M ' + sx.toFixed(1) + ' ' + sy.toFixed(1) +
@@ -1093,6 +1161,13 @@
 
     function selectTokens(tokens, options) {
       state.selectedTokens = new Set((tokens || []).filter(Boolean));
+      if (state.graphFocus && state.graphScopeSource.edges.some(function (edge) {
+        return state.selectedTokens.has(edge.token) && !touchesFocus(edge);
+      })) {
+        state.graphFocus = '';
+        refs.graphFocus.value = '';
+        renderSvgGraph();
+      }
       syncHighlightsAcrossPanels(Boolean(options && options.scrollPassage));
     }
 
@@ -1176,7 +1251,6 @@
         var payload = {
           question: String(question || '').trim() || null,
           sparql: String(sparql || '').trim() || null,
-          nl_mode: refs.nlMode.value || 'deterministic',
           extraction_mode: refs.extractionMode.value || 'deterministic',
           draft_edition: draftPayloadIfDirty(),
         };
@@ -1290,16 +1364,41 @@
       });
 
       refs.zoomOutBtn.addEventListener('click', function () {
-        state.zoom = Math.max(0.5, Number((state.zoom - 0.2).toFixed(2)));
-        applySvgZoom();
+        if (state.zoom <= 0.05) return;
+        state.zoom = Math.max(0.05, state.zoom / 1.25);
+        applySvgZoom(true);
       });
       refs.zoomInBtn.addEventListener('click', function () {
-        state.zoom = Math.min(2.5, Number((state.zoom + 0.2).toFixed(2)));
-        applySvgZoom();
+        state.zoom = Math.min(3, state.zoom * 1.25);
+        applySvgZoom(true);
       });
       refs.zoomResetBtn.addEventListener('click', function () {
+        var viewport = refs.graphViewport;
+        state.zoom = Math.min(
+          1,
+          (viewport.clientWidth || state.baseViewBox.width) / state.baseViewBox.width,
+          (viewport.clientHeight || state.baseViewBox.height) / state.baseViewBox.height,
+        );
+        applySvgZoom(false);
+      });
+      refs.graphFocus.addEventListener('change', function () {
+        state.graphFocus = refs.graphFocus.value;
         state.zoom = 1;
-        applySvgZoom();
+        renderSvgGraph();
+      });
+      refs.graphExpand.addEventListener('click', function () {
+        var viewport = refs.graphViewport;
+        var left = viewport.scrollLeft;
+        var top = viewport.scrollTop;
+        refs.graphDialogBody.append(refs.graphBody, refs.passageCard);
+        refs.graphDialog.showModal();
+        viewport.scrollLeft = left;
+        viewport.scrollTop = top;
+      });
+      refs.graphClose.addEventListener('click', function () { refs.graphDialog.close(); });
+      refs.graphDialog.addEventListener('close', function () {
+        refs.graphHome.append(refs.graphBody);
+        refs.passageHome.insertBefore(refs.passageCard, refs.passageNext);
       });
 
       refs.unitSelect.addEventListener('change', function () {
@@ -1311,6 +1410,7 @@
       refs.jumpStructureBtn.addEventListener('click', function () {
         var b = bridge();
         if (b && state.selectedUnitId) {
+          if (refs.graphDialog.open) refs.graphDialog.close();
           b.jumpToComponent(state.selectedUnitId);
         }
       });

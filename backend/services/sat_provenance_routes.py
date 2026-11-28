@@ -54,7 +54,6 @@ class ProvenanceQueryRequest(BaseModel):
 
     question: str | None = Field(default=None, max_length=2000)
     sparql: str | None = Field(default=None, max_length=16000)
-    nl_mode: Literal["deterministic", "cohere"] = "deterministic"
     extraction_mode: Literal["deterministic", "hybrid_cohere"] = "deterministic"
     component_ids: list[str] | None = Field(default=None, max_length=500)
     draft_edition: Edition | None = None
@@ -184,10 +183,7 @@ async def query_provenance(
     _actor: str = Depends(require_quality_admin),
 ):
     _require_review_header(request)
-    needs_cohere = body.extraction_mode == "hybrid_cohere" or (
-        not (body.sparql and body.sparql.strip()) and body.nl_mode == "cohere"
-    )
-    api_key = _require_cohere_key() if needs_cohere else None
+    api_key = _require_cohere_key() if body.extraction_mode == "hybrid_cohere" else None
     draft_dict = _validate_optional_draft(body.draft_edition)
     doc = await _load_document(resource_id)
 
@@ -205,10 +201,7 @@ async def query_provenance(
             graph,
             question=body.question,
             sparql=body.sparql,
-            nl_mode=body.nl_mode,
             max_rows=body.max_rows,
-            cohere_api_key=api_key,
-            cohere_model=settings.COHERE_LLM_MODEL,
         )
     except (SparqlSyntaxError, SparqlSafetyError, ValueError) as exc:
         raise HTTPException(422, str(exc)) from exc

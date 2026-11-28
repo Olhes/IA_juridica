@@ -1,4 +1,4 @@
-"""Deterministic Spanish NL-to-SPARQL compiler and optional Cohere translator."""
+"""Deterministic Spanish NL-to-SPARQL compiler."""
 from __future__ import annotations
 
 import re
@@ -87,7 +87,6 @@ _STOPWORDS = frozenset({
     "del", "con", "sin", "por", "norma", "ley", "establece", "dice", "indica",
     "muestra", "listar", "lista", "todos", "todas", "tiene", "tienen", "hay",
 })
-_JSON_FENCE_RE = re.compile(r"^```(?:sparql)?\s*|\s*```$", re.IGNORECASE)
 
 
 def _fold(text: str) -> str:
@@ -214,8 +213,7 @@ def compile_nl_to_sparql_deterministic(
             "SELECT DISTINCT ?componente ?encabezado ?elemento WHERE {\n"
             "  ?componente sat:hasHeading ?encabezado .\n"
             "  {\n"
-            "    ?hijo sat:partOf ?componente .\n"
-            "    ?hijo sat:hasHeading ?elemento .\n"
+            "    ?componente sat:hasPart ?elemento .\n"
             "  }\n"
             "  UNION\n"
             "  {\n"
@@ -274,42 +272,3 @@ def compile_nl_to_sparql_deterministic(
 
     parse_sparql(sparql)
     return sparql, warnings
-
-
-async def compile_nl_to_sparql_cohere(
-    question: str,
-    graph: GroundedGraph,
-    *,
-    api_key: str,
-    model: str,
-) -> tuple[str, list[str]]:
-    """Translate a Spanish question to SPARQL SELECT via CohereChat and validate with parse_sparql()."""
-    if not api_key:
-        raise ValueError("COHERE_API_KEY es requerida para compilación NL-a-SPARQL con Cohere")
-    from services.cohere_chat import CohereChat
-
-    prefix_lines = "\n".join(f"PREFIX {k}: <{v}>" for k, v in graph.namespaces.items())
-    pred_list = ", ".join(graph.predicates[:25]) or "(none)"
-    preamble = (
-        "Translate the user's Spanish legal question into a single read-only SPARQL 1.1 SELECT query. "
-        "Return ONLY the SPARQL query with PREFIX declarations. Never emit INSERT, DELETE, DROP, or prose. "
-        "Use ONLY predicates listed in 'Available predicates in graph'. "
-        "To filter a specific article, match `?componente sat:hasHeading ?encabezado .` and "
-        "`FILTER (CONTAINS(LCASE(STR(?encabezado)), \"artículo N\") || CONTAINS(LCASE(STR(?encabezado)), \"articulo N\"))`. "
-        "Enumerated list items (such as types, requirements, or lettered sub-items a), b), c)) use `legal:enumerates`."
-    )
-    message = (
-        f"Available prefixes:\n{prefix_lines}\n\n"
-        f"Available predicates in graph: {pred_list}\n\n"
-        f"Question: {question}\n"
-    )
-    client = CohereChat(api_key)
-    response = await client.chat(
-        message=message,
-        preamble=preamble,
-        model=model,
-        temperature=0.0,
-    )
-    sparql = _JSON_FENCE_RE.sub("", (response.text or "").strip()).strip()
-    parse_sparql(sparql)
-    return sparql, []

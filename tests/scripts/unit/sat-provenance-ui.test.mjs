@@ -14,7 +14,10 @@ function loadWorkstation(fixture, fetchImpl) {
   const {window} = dom;
   window.structuredClone = structuredClone;
   window.HTMLDialogElement.prototype.showModal = function () {this.open = true;};
-  window.HTMLDialogElement.prototype.close = function () {this.open = false;};
+  window.HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+    this.dispatchEvent(new window.Event('close'));
+  };
   window.Element.prototype.scrollIntoView = function () {};
   window.fetch = fetchImpl || (async () => ({ok: true, json: async () => ({})}));
   window.fixture = fixture;
@@ -72,6 +75,86 @@ function makeBaseFixture() {
 function flushAsync() {
   return new Promise(resolve => setTimeout(resolve, 25));
 }
+
+function loadDenseGraph() {
+  const edges = Array.from({length: 48}, (_, i) => ({
+    token: `occ_${i}`, source: 'law', target: `article-${i}`, predicate: 'hasComponent',
+  }));
+  const nodes = [
+    {id: 'law', label: 'Norma'},
+    ...edges.map(({target}, i) => ({id: target, label: `Artículo ${i + 1}`})),
+  ];
+  return loadWorkstation(makeBaseFixture(), async url => ({
+    ok: true,
+    json: async () => url.includes('/provenance-graph')
+      ? {subgraph: {nodes, edges}, source_units: {}, occurrences: [], sample_queries: []}
+      : {offline_ready: true, templates: []},
+  }));
+}
+
+test('the global graph gets its own row above the query and answers', () => {
+  const {window} = loadDenseGraph();
+  try {
+    const $ = id => window.document.getElementById(id);
+    const graph = $('prov-graph-svg').closest('.ws-card');
+    const query = $('prov-sparql-run-btn').closest('.ws-card');
+    const answers = $('prov-results-table').closest('.ws-card');
+    assert.ok(graph.compareDocumentPosition(query) & window.Node.DOCUMENT_POSITION_FOLLOWING,
+      'The graph is below the query controls');
+    assert.equal(graph.parentElement, query.closest('.ws-shell'));
+    assert.ok(graph.compareDocumentPosition(answers) & window.Node.DOCUMENT_POSITION_FOLLOWING,
+      'The graph is below the answers');
+  } finally {
+    window.close();
+  }
+});
+
+test('a dense graph starts with a focused node and the complete graph is still available', async () => {
+  const {window} = loadDenseGraph();
+  try {
+    const $ = id => window.document.getElementById(id);
+    $('tab-provenance').click();
+    await flushAsync();
+    const svg = $('prov-graph-svg');
+    assert.equal(svg.querySelectorAll('.prov-svg-edge').length, 1);
+    assert.match($('prov-graph-count').textContent, /1 de 48/);
+    const scope = $('prov-graph-focus');
+    scope.value = '';
+    scope.dispatchEvent(new window.Event('change'));
+    assert.equal(svg.querySelectorAll('.prov-svg-edge').length, 48);
+    assert.match($('prov-graph-count').textContent, /48 de 48/);
+  } finally {
+    window.close();
+  }
+});
+
+test('full-window view moves the same interactive graph and source evidence, then restores both', async () => {
+  const {window} = loadDenseGraph();
+  try {
+    const $ = id => window.document.getElementById(id);
+    $('tab-provenance').click();
+    await flushAsync();
+    const svg = $('prov-graph-svg');
+    const passage = $('prov-passage');
+    const graphHome = svg.parentElement.parentElement.parentElement;
+    const passageHome = passage.parentElement.parentElement;
+    const dialog = $('prov-graph-dialog');
+    const focus = $('prov-graph-focus').value;
+    $('prov-graph-expand').click();
+    assert.equal(dialog.open, true);
+    assert.ok(dialog.contains(svg) && dialog.contains(passage));
+    assert.equal($('prov-graph-focus').value, focus);
+    const width = Number(svg.getAttribute('width'));
+    $('prov-zoom-in').click();
+    assert.ok(Number(svg.getAttribute('width')) > width);
+    $('prov-graph-close').click();
+    assert.equal(dialog.open, false);
+    assert.ok(graphHome.contains(svg) && passageHome.contains(passage));
+    assert.equal($('prov-graph-focus').value, focus);
+  } finally {
+    window.close();
+  }
+});
 
 test('tab switching hides inspector on provenance/temporal tabs and restores user state on structure', async () => {
   const {window, html} = loadWorkstation(makeBaseFixture(), async url => {
@@ -298,11 +381,10 @@ test('GraphRAGProv renders exact Unicode non-BMP <mark> spans safely and syncs 3
     $('tab-provenance').click();
     await flushAsync();
 
-    // Cohere options are disabled when cohere_available is false.
+    // Cohere extraction option is disabled when cohere_available is false; LLM SPARQL compiler selector is removed.
     const cohereExtOpt = $('prov-extraction-mode').querySelector('option[value="hybrid_cohere"]');
-    const cohereNlOpt = $('prov-nl-mode').querySelector('option[value="cohere"]');
     assert.equal(cohereExtOpt.disabled, true);
-    assert.equal(cohereNlOpt.disabled, true);
+    assert.equal($('prov-nl-mode'), null);
 
     // XSS payload must be rendered strictly as text inside <mark>, never as <script> DOM.
     assert.equal($('prov-passage').querySelectorAll('script').length, 0);
@@ -586,6 +668,39 @@ test('GraphRAGProv scopes passage marks and active unit to query witnesses so cl
     assert.equal(firstMark.dataset.tokens, queryOcc.token);
     firstMark.click();
     assert.ok($('prov-graph-svg').querySelector(`.prov-svg-edge.prov-active[data-token="${queryOcc.token}"]`));
+  } finally {
+    window.close();
+  }
+});
+
+test('SVG graph layout preserves incoming document order inside each column instead of sorting by node id', async () => {
+  const nodes = [
+    {id: 'iri:art29', label: 'Artículo 29', kind: 'iri'},
+    {id: 'iri:z-inc-a', label: '- a) Violencia física.', kind: 'iri'},
+    {id: 'iri:m-inc-b', label: '- b) Violencia sexual.', kind: 'iri'},
+    {id: 'iri:a-inc-c', label: '- c) Violencia psicológica.', kind: 'iri'},
+  ];
+  const edges = [
+    {token: 'occ_a', source: 'iri:art29', target: 'iri:z-inc-a', predicate: 'sat:hasPart'},
+    {token: 'occ_b', source: 'iri:art29', target: 'iri:m-inc-b', predicate: 'sat:hasPart'},
+    {token: 'occ_c', source: 'iri:art29', target: 'iri:a-inc-c', predicate: 'sat:hasPart'},
+  ];
+  const {window} = loadWorkstation(makeBaseFixture(), async url => ({
+    ok: true,
+    json: async () => url.includes('/provenance-graph')
+      ? {subgraph: {nodes, edges}, source_units: {}, occurrences: [], sample_queries: []}
+      : {offline_ready: true, templates: []},
+  }));
+
+  try {
+    const $ = id => window.document.getElementById(id);
+    $('tab-provenance').click();
+    await flushAsync();
+    const yFor = nodeId => Number(
+      $('prov-graph-svg').querySelector(`.prov-svg-node[data-node-id="${nodeId}"] rect`).getAttribute('y'),
+    );
+    assert.ok(yFor('iri:z-inc-a') < yFor('iri:m-inc-b'), 'inciso a must appear above inciso b');
+    assert.ok(yFor('iri:m-inc-b') < yFor('iri:a-inc-c'), 'inciso b must appear above inciso c');
   } finally {
     window.close();
   }

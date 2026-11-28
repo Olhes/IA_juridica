@@ -11,7 +11,6 @@ from services.graphragprov.extractor import (
     DeterministicLegalExtractor,
 )
 from services.graphragprov.nl_sparql import (
-    compile_nl_to_sparql_cohere,
     compile_nl_to_sparql_deterministic,
 )
 from services.graphragprov.sparql import evaluate_sparql, parse_sparql
@@ -169,38 +168,6 @@ def test_cohere_grounded_extractor_firewall_accepts_grounded_and_rejects_halluci
     assert recorded_calls and all(not call["has_thinking_arg"] for call in recorded_calls)
 
 
-def test_cohere_nl_to_sparql_validates_output(monkeypatch):
-    graph = DeterministicLegalExtractor().extract(_sample_doc_payload())
-
-    class FakeCohereChat:
-        def __init__(self, api_key: str) -> None:
-            self.api_key = api_key
-
-        async def chat(self, *, message, preamble=None, chat_history=(), **options):
-            return SimpleNamespace(
-                text=(
-                    "```sparql\n"
-                    "PREFIX legal: <http://iajuridica.pe/legal/>\n"
-                    "SELECT DISTINCT ?s ?o WHERE { ?s legal:prohibits ?o . }\n"
-                    "```"
-                ),
-                finish_reason="COMPLETE",
-            )
-
-    monkeypatch.setattr("services.cohere_chat.CohereChat", FakeCohereChat)
-    sparql, warnings = asyncio.run(
-        compile_nl_to_sparql_cohere(
-            "¿Qué está prohibido?",
-            graph,
-            api_key="test-key",
-            model="command-r7b-12-2024",
-        )
-    )
-    assert warnings == []
-    res = evaluate_sparql(graph, sparql)
-    assert len(res.rows) >= 1
-
-
 def test_deterministic_extractor_enumerates_lettered_items_without_heading_self_citation():
     markdown = (
         "Ley 30490\n"
@@ -295,3 +262,64 @@ def test_cohere_extractor_prioritizes_units_matching_focus_question(monkeypatch)
     )
     assert len(seen_prompts) == 3
     assert any("Artículo 18" in prompt for prompt in seen_prompts)
+
+
+def test_sat_has_part_query_preserves_parent_to_child_hierarchy_and_order():
+    markdown = (
+        "Ley 30490\n"
+        "## Artículo 29. Tipos de violencia contra la persona adulta mayor\n"
+        "- a) Violencia física.\n"
+        "- b) Violencia sexual.\n"
+        "- c) Violencia psicológica.\n"
+    )
+    art_start = markdown.index("## Artículo 29")
+    a_start = markdown.index("- a)")
+    b_start = markdown.index("- b)")
+    c_start = markdown.index("- c)")
+    payload = {
+        "id": "pe:ley:30490",
+        "title": "Ley 30490",
+        "editable": True,
+        "edition": {
+            "revision": "rev:hierarchy",
+            "markdown": markdown,
+            "components": [
+                {"id": "root", "label": "Ley 30490", "kind": "instrument", "parent_id": None, "start": 0, "end": len(markdown)},
+                {"id": "art29", "label": "Artículo 29. Tipos de violencia contra la persona adulta mayor", "kind": "article", "parent_id": "root", "start": art_start, "end": len(markdown)},
+                {"id": "z_inc_a", "label": "- a) Violencia física.", "kind": "inciso", "parent_id": "art29", "start": a_start, "end": b_start},
+                {"id": "m_inc_b", "label": "- b) Violencia sexual.", "kind": "inciso", "parent_id": "art29", "start": b_start, "end": c_start},
+                {"id": "a_inc_c", "label": "- c) Violencia psicológica.", "kind": "inciso", "parent_id": "art29", "start": c_start, "end": len(markdown)},
+            ],
+        },
+        "versions": [],
+    }
+    graph = DeterministicLegalExtractor().extract(payload)
+    sparql, _ = compile_nl_to_sparql_deterministic(
+        "Tipos de violencia contra la persona adulta mayor según el artículo 29",
+        graph,
+    )
+    assert "sat:hasPart" in sparql
+    res = evaluate_sparql(graph, sparql)
+    labels = [row.bindings["elemento"].label for row in res.rows]
+    assert labels == [
+        "- a) Violencia física.",
+        "- b) Violencia sexual.",
+        "- c) Violencia psicológica.",
+    ]
+    from services.graphragprov.service import build_subgraph
+
+    witness_occs = [
+        occ
+        for occ in graph.occurrences
+        if occ.token in {tok for row in res.rows for tok in row.polynomial.witness_tokens}
+    ]
+    subgraph = build_subgraph(witness_occs)
+    # Parent article is source of all edges; children appear once in document order.
+    sources = {edge["source"] for edge in subgraph["edges"]}
+    assert len(sources) == 1
+    child_targets = [
+        edge["target"].rsplit("/", 1)[-1]
+        for edge in subgraph["edges"]
+        if edge["predicate"] == "sat:hasPart"
+    ]
+    assert child_targets == ["z_inc_a", "m_inc_b", "a_inc_c"]

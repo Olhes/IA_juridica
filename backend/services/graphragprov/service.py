@@ -19,7 +19,6 @@ from services.graphragprov.models import (
     StatementOccurrence,
 )
 from services.graphragprov.nl_sparql import (
-    compile_nl_to_sparql_cohere,
     compile_nl_to_sparql_deterministic,
 )
 from services.graphragprov.semiring import (
@@ -29,7 +28,6 @@ from services.graphragprov.semiring import (
 from services.graphragprov.sparql import evaluate_sparql
 
 ExtractionMode = Literal["deterministic", "hybrid_cohere"]
-NLMode = Literal["deterministic", "cohere"]
 
 
 def _node_id_for_term(term: RDFTerm) -> str:
@@ -277,33 +275,17 @@ class ProvenanceWorkspaceService:
         *,
         question: str | None = None,
         sparql: str | None = None,
-        nl_mode: NLMode = "deterministic",
         max_rows: int = 100,
-        cohere_api_key: str | None = None,
-        cohere_model: str = "command-r7b-12-2024",
     ) -> dict[str, Any]:
         warnings: list[str] = []
-        nl_compiler: Literal["none", "deterministic_template", "cohere_llm"] = "none"
+        nl_compiler: Literal["none", "deterministic_template"] = "none"
         effective_sparql = (sparql or "").strip()
 
         if not effective_sparql:
             if not question or not question.strip():
                 raise ValueError("Proporcione una pregunta en lenguaje natural o una consulta SPARQL SELECT")
-            if nl_mode == "cohere":
-                if not cohere_api_key:
-                    raise ValueError(
-                        "COHERE_API_KEY no está configurada; utilice nl_mode='deterministic'."
-                    )
-                effective_sparql, nl_warnings = await compile_nl_to_sparql_cohere(
-                    question,
-                    graph,
-                    api_key=cohere_api_key,
-                    model=cohere_model,
-                )
-                nl_compiler = "cohere_llm"
-            else:
-                effective_sparql, nl_warnings = compile_nl_to_sparql_deterministic(question, graph)
-                nl_compiler = "deterministic_template"
+            effective_sparql, nl_warnings = compile_nl_to_sparql_deterministic(question, graph)
+            nl_compiler = "deterministic_template"
             warnings.extend(nl_warnings)
 
         limits = EvalLimits(max_rows=max_rows)

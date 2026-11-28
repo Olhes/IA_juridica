@@ -629,6 +629,26 @@ class DeterministicLegalExtractor:
                         text_override=heading_text,
                     )
                 )
+                add_occ(
+                    _make_occurrence(
+                        doc_id=doc_id,
+                        unit=unit,
+                        text_unit_id=text_unit_id,
+                        subject=parent_term,
+                        predicate=_predicate_term("sat:hasPart", "sat:hasPart"),
+                        obj=comp_term,
+                        subject_quote=heading_quote,
+                        predicate_quote=unit.kind,
+                        object_quote=heading_quote,
+                        origin="structural",
+                        rule_id="sat-structure:has-part",
+                        evidence_hint=heading_quote,
+                        heading_label=heading_quote,
+                        allow_inferred_subject=True,
+                        clause_index=heading_index,
+                        text_override=heading_text,
+                    )
+                )
 
             amending = ver.get("amending_source")
             if isinstance(amending, dict) and amending.get("title"):
