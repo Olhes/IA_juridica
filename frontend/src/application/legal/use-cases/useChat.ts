@@ -1,8 +1,23 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ChatMessage, LegalQueryApiResponse, SupportedLanguage } from '../../../domain/legal/types';
+import type {
+  ChatMessage,
+  LegalQueryApiResponse,
+  PipelineStage,
+  StreamErrorCode,
+  SupportedLanguage,
+} from '../../../domain/legal/types';
 import { apiService, type Message as BackendMessage } from '../services/apiService';
+import {
+  createParserState,
+  finishStream,
+  pushChunk,
+  summarise,
+  type StreamSummary,
+  type TimedEvent,
+} from '../stream/ndjsonParser';
+import { buildStreamTelemetry, sendStreamTelemetry, type StreamOutcome } from '../stream/telemetry';
 
 const API_BASE = process.env.NEXT_PUBLIC_API_URL ?? 'http://localhost:8000';
 const STREAM_FLUSH_MS = 60; // Flush de contenido en streaming cada 60ms para evitar demasiados renders, config. recomendada
@@ -17,35 +32,54 @@ interface UseChatOptions {
   language: SupportedLanguage;
   /** Llamado cuando el contenido de la sesión cambia (para actualizar sidebar) */
   onSessionUpdated?: (patch: { title?: string; preview?: string; messageCount?: number }) => void;
+  onSessionMissing?: (id: string, unsentMessage?: string) => void;
 }
 
 /**
- * Core chat hook con persistencia en backend (PostgreSQL + Redis).
+ * Hook central del chat con persistencia en el backend (PostgreSQL + Redis).
  *
  * Flujo por mensaje:
  *  1. POST /legal-query-stream → stream de chunks NDJSON
  *  2. En el mismo stream llega evento final con validación/fuentes/metadata
  *  3. Persistencia en backend via chat_service
  */
-export function useChat({ sessionId, language, onSessionUpdated }: UseChatOptions) {
+export function useChat({ sessionId, language, onSessionUpdated, onSessionMissing }: UseChatOptions) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
-  const [hydrated, setHydrated] = useState(false);
+  const [loadedSession, setLoadedSession] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [isOnline, setIsOnline] = useState<boolean | undefined>(undefined);
   const [downloadingPdfId, setDownloadingPdfId] = useState<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const epochRef = useRef(0);
+  const loadVersionRef = useRef(0);
+  const unavailableRef = useRef<string | null>(null);
+  const isLoadingHistory = sessionId !== null && loadedSession !== sessionId;
 
   // ── Cargar mensajes desde el backend cuando cambia la sesión activa ────────
   useEffect(() => {
+    epochRef.current++;
+    const version = ++loadVersionRef.current;
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setIsLoading(false);
+    setLoadedSession(null);
+    unavailableRef.current = null;
+    setMessages([]);
+    let active = true;
     const loadMessages = async () => {
       if (!sessionId) {
         setMessages([]);
-        setHydrated(true);
         return;
       }
 
       try {
         const response = await apiService.getConversation(sessionId);
+        if (!active || version !== loadVersionRef.current) return;
+        if (!response.success || !response.data) {
+          unavailableRef.current = sessionId;
+          onSessionMissing?.(sessionId);
+          return;
+        }
         if (response.success && response.data) {
           const backendMessages = response.data.messages;
           const chatMessages = backendMessages.map((msg: BackendMessage) => ({
@@ -54,19 +88,31 @@ export function useChat({ sessionId, language, onSessionUpdated }: UseChatOption
             content: msg.content,
             timestamp: new Date(msg.created_at),
             metadata: msg.metadata,
+            apiResponse: msg.role === 'assistant' ? msg.metadata?.api_response : undefined,
+            requestId:
+              msg.role === 'assistant' && typeof msg.metadata?.request_id === 'string'
+                ? msg.metadata.request_id
+                : undefined,
           }));
           setMessages(chatMessages);
         }
       } catch (error) {
+        if (!active || version !== loadVersionRef.current) return;
         console.error('Error loading messages:', error);
-        setMessages([]);
+        unavailableRef.current = sessionId;
+        onSessionMissing?.(sessionId);
       } finally {
-        setHydrated(true);
+        if (active && version === loadVersionRef.current) setLoadedSession(sessionId);
       }
     };
 
     loadMessages();
-  }, [sessionId]);
+    return () => {
+      active = false;
+      epochRef.current++;
+      abortRef.current?.abort();
+    };
+  }, [sessionId, onSessionMissing]);
 
   // ─── Helpers ───────────────────────────────────────────────────────────────
 
@@ -92,7 +138,7 @@ export function useChat({ sessionId, language, onSessionUpdated }: UseChatOption
     [language]
   );
 
-  // ─── Health check ──────────────────────────────────────────────────────────
+  // ─── Comprobación de estado ────────────────────────────────────────────────
 
   const checkHealth = useCallback(async () => {
     try {
@@ -111,15 +157,14 @@ export function useChat({ sessionId, language, onSessionUpdated }: UseChatOption
 
   const sendQuery = useCallback(
     async (query: string) => {
-      if (isLoading || !query.trim() || !sessionId) return;
+      if (isLoading || isLoadingHistory || abortRef.current || !query.trim() ||
+          !sessionId || unavailableRef.current === sessionId) return;
 
-      abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      const epoch = epochRef.current;
+      const isCurrent = () => epoch === epochRef.current && abortRef.current === controller;
       setIsLoading(true);
-
-      // No validar sesión aquí para evitar error 404
-      // sessionId es conversation_id, no session_id de Redis
 
       // Mensaje del usuario
       const userMsg: ChatMessage = {
@@ -142,19 +187,12 @@ export function useChat({ sessionId, language, onSessionUpdated }: UseChatOption
         timestamp: new Date(),
       });
 
-      // Notificar al sidebar (título = primer mensaje del usuario)
-      setMessages((prev) => {
-        const userCount = prev.filter((m) => m.role === 'user').length;
-        if (userCount === 0) {
-          onSessionUpdated?.({ title: query.trim().slice(0, 60) });
-        }
-        return prev;
-      });
-
-      // ── Stream + payload final (NDJSON) ───────────────────────────────
+      // ── Stream + payload final (NDJSON v1, tolerante a líneas rotas) ───
       let streamedText = '';
       let gotFinalPayload = false;
-      let finalPayload: LegalQueryApiResponse | null = null;
+      let gotStreamError = false;
+      let parser = createParserState(performance.now());
+      let summary: StreamSummary | null = null;
       try {
         const streamRes = await fetch(`${API_BASE}/legal-query-stream`, {
           method: 'POST',
@@ -168,11 +206,26 @@ export function useChat({ sessionId, language, onSessionUpdated }: UseChatOption
           signal: controller.signal,
         });
 
-        if (!streamRes.ok || !streamRes.body) throw new Error('Error de conexión');
+        if (!isCurrent()) return;
+        if (streamRes.status === 404 &&
+            (await streamRes.json().catch(() => null))?.detail === 'Conversation not found') {
+          if (!isCurrent()) return;
+          unavailableRef.current = sessionId;
+          setMessages((prev) => prev.filter(m => m.id !== userMsg.id && m.id !== assistantId));
+          setIsLoading(false);
+          abortRef.current = null;
+          onSessionMissing?.(sessionId, query.trim());
+          return;
+        }
+        if (!isCurrent()) return;
+        if (!streamRes.ok) throw new Error(`HTTP ${streamRes.status}`);
+        if (!streamRes.body) throw new Error('Error de conexión');
+        if (!messages.some(m => m.role === 'user')) {
+          onSessionUpdated?.({ title: query.trim().slice(0, 60) });
+        }
 
         const reader = streamRes.body.getReader();
         const decoder = new TextDecoder();
-        let buffer = '';
         let lastFlushAt = 0;
 
         const flushStreaming = (force = false) => {
@@ -182,77 +235,132 @@ export function useChat({ sessionId, language, onSessionUpdated }: UseChatOption
           updateMessage(assistantId, { streamingContent: streamedText });
         };
 
-        const processLine = (line: string) => {
-          if (!line.trim()) return;
-          const event = JSON.parse(line) as {
-            type?: 'chunk' | 'final' | 'error';
-            delta?: string;
-            data?: LegalQueryApiResponse;
-            error?: string;
-          };
+        const handleEvent = (event: TimedEvent) => {
+          if (!isCurrent()) return;
+
+          if (event.type === 'stage' && !event.legacy) {
+            if (event.status === 'start') {
+              updateMessage(assistantId, { stage: event.stage });
+            } else {
+              const stage = event.stage;
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantId
+                    ? { ...m, stage: undefined, completedStages: [...(m.completedStages ?? []), stage] }
+                    : m
+                )
+              );
+            }
+            return;
+          }
+
+          if (event.type === 'meta' && !event.legacy) {
+            updateMessage(assistantId, { requestId: event.request_id });
+            return;
+          }
 
           if (event.type === 'chunk') {
-            const delta = typeof event.delta === 'string' ? event.delta : '';
-            if (!delta) return;
-            streamedText += delta;
+            if (!event.delta) return;
+            streamedText += event.delta;
             flushStreaming();
             return;
           }
 
-          if (event.type === 'final' && event.data) {
+          if (event.type === 'final') {
+            const data = event.data as unknown as LegalQueryApiResponse;
             gotFinalPayload = true;
-            finalPayload = event.data;
-            const finalText = resolveFinalText(event.data, streamedText);
+            const finalText = resolveFinalText(data, streamedText);
             streamedText = finalText;
             updateMessage(assistantId, {
               isStreaming: false,
               streamingContent: undefined,
               content: finalText,
-              apiResponse: event.data,
+              apiResponse: data,
               isLoadingFull: false,
+              stage: undefined,
             });
             onSessionUpdated?.({ preview: finalText.slice(0, 80) });
             return;
           }
 
           if (event.type === 'error') {
-            throw new Error(event.error || 'Error procesando respuesta en streaming.');
+            gotStreamError = true;
+            const code = (event as { code?: StreamErrorCode }).code;
+            if (code) {
+              // Error del contrato v1: la UI lo traduce según `code` y ofrece reintentar.
+              updateMessage(assistantId, {
+                isStreaming: false,
+                isLoadingFull: false,
+                stage: undefined,
+                streamingContent: undefined,
+                content: '',
+                errorInfo: { code, retryable: (event as { retryable?: boolean }).retryable === true },
+              });
+            } else {
+              // Evento de error antiguo, sin código: se conserva el texto y se avisa.
+              updateMessage(assistantId, {
+                isStreaming: false,
+                isLoadingFull: false,
+                stage: undefined,
+                streamingContent: undefined,
+                content: streamedText || 'No se pudo completar la respuesta. Intenta nuevamente.',
+              });
+            }
           }
+        };
+
+        const consume = (accepted: TimedEvent[]) => {
+          for (const event of accepted) handleEvent(event);
         };
 
         while (true) {
           const { value, done } = await reader.read();
+          if (!isCurrent()) { await reader.cancel(); return; }
           if (done) break;
-          buffer += decoder.decode(value, { stream: true });
+          const pushed = pushChunk(parser, decoder.decode(value, { stream: true }), performance.now());
+          parser = pushed.state;
+          consume(pushed.accepted);
+        }
 
-          let newlineIndex = buffer.indexOf('\n');
-          while (newlineIndex !== -1) {
-            const line = buffer.slice(0, newlineIndex);
-            buffer = buffer.slice(newlineIndex + 1);
-            processLine(line);
-            newlineIndex = buffer.indexOf('\n');
+        const tail = decoder.decode();
+        if (tail) {
+          const pushed = pushChunk(parser, tail, performance.now());
+          parser = pushed.state;
+          consume(pushed.accepted);
+        }
+        const closed = finishStream(parser, performance.now());
+        parser = closed.state;
+        consume(closed.accepted);
+        summary = closed.summary;
+
+        if (!gotFinalPayload && !gotStreamError) {
+          flushStreaming(true);
+          if (summary.incomplete) {
+            updateMessage(assistantId, {
+              isStreaming: false,
+              isLoadingFull: false,
+              stage: undefined,
+              streamingContent: undefined,
+              content: 'No se pudo completar la respuesta. Intenta nuevamente.',
+            });
+          } else {
+            // Faltó el `final` (validación y fuentes): se usa el texto recibido y se marca como degradado.
+            updateMessage(assistantId, {
+              isStreaming: false,
+              isLoadingFull: false,
+              stage: undefined,
+              streamingContent: undefined,
+              content: streamedText,
+              degraded: true,
+            });
           }
         }
-
-        buffer += decoder.decode();
-        if (buffer.trim()) {
-          processLine(buffer.trim());
-        }
-
-        if (!gotFinalPayload) {
-          flushStreaming(true);
-        }
-
-        if (!gotFinalPayload) {
-          updateMessage(assistantId, {
-            isStreaming: false,
-            content: streamedText,
-            streamingContent: undefined,
-            isLoadingFull: false,
-          });
-        }
+        const outcome: StreamOutcome = gotFinalPayload ? 'final' : gotStreamError ? 'error' : summary.incomplete ? 'incomplete' : 'degraded';
+        sendStreamTelemetry(API_BASE, buildStreamTelemetry(summary, outcome));
       } catch (err) {
+        if (!isCurrent()) return;
         if ((err as Error).name === 'AbortError') {
+          sendStreamTelemetry(API_BASE, buildStreamTelemetry(summarise(parser, performance.now()), 'aborted'));
           const partial = streamedText || '(Respuesta interrumpida)';
           updateMessage(assistantId, {
             isStreaming: false,
@@ -261,44 +369,44 @@ export function useChat({ sessionId, language, onSessionUpdated }: UseChatOption
             streamingContent: undefined,
           });
           setIsLoading(false);
+          abortRef.current = null;
           return;
         }
 
-        // Manejar error de conversación no encontrada (Redis reiniciado)
-        const errorStr = (err as Error).toString().toLowerCase();
-        if (errorStr.includes('404') || errorStr.includes('not found') || errorStr.includes('conversation')) {
-          console.warn('Conversation not found, clearing state');
-          updateMessage(assistantId, {
-            isStreaming: false,
-            isLoadingFull: false,
-            content: 'La conversación ya no está disponible. Por favor, inicia una nueva consulta.',
-            streamingContent: undefined,
-          });
-          // Limpiar estado local
-          setMessages([]);
-          onSessionUpdated?.({ title: 'Nueva consulta', preview: '', messageCount: 0 });
-        } else {
-          updateMessage(assistantId, {
-            isStreaming: false,
-            isLoadingFull: false,
-            content: streamedText || 'No se pudo completar la respuesta. Intenta nuevamente.',
-            streamingContent: undefined,
-          });
-        }
+        updateMessage(assistantId, {
+          isStreaming: false,
+          isLoadingFull: false,
+          content: streamedText || 'No se pudo completar la respuesta. Intenta nuevamente.',
+          streamingContent: undefined,
+        });
       }
 
       // Actualizar conteo de mensajes en el sidebar
-      setMessages((prev) => {
-        onSessionUpdated?.({ messageCount: prev.length });
-        return prev;
-      });
+      if (!isCurrent()) return;
+      onSessionUpdated?.({ messageCount: messages.length + 2 });
 
       // Nota: Los mensajes se persisten automáticamente en el backend
       // via el endpoint /legal-query-stream cuando se envía conversation_id
 
       setIsLoading(false);
+      abortRef.current = null;
     },
-    [isLoading, language, sessionId, pushMessage, updateMessage, onSessionUpdated, resolveFinalText]
+    [isLoading, isLoadingHistory, language, sessionId, messages, pushMessage, updateMessage,
+      onSessionUpdated, onSessionMissing, resolveFinalText]
+  );
+
+  // ─── Reintentar una consulta fallida ───────────────────────────────────────
+
+  const retry = useCallback(
+    (assistantId: string) => {
+      if (isLoading) return;
+      const index = messages.findIndex((m) => m.id === assistantId);
+      const question = index > 0 ? messages[index - 1] : undefined;
+      if (!question || question.role !== 'user') return;
+      setMessages((prev) => prev.filter((m) => m.id !== assistantId && m.id !== question.id));
+      void sendQuery(question.content);
+    },
+    [isLoading, messages, sendQuery]
   );
 
   // ─── Abort ─────────────────────────────────────────────────────────────────
@@ -329,8 +437,8 @@ export function useChat({ sessionId, language, onSessionUpdated }: UseChatOption
         const a = document.createElement('a');
         a.href = url;
         a.download = `informe-legal-${Date.now()}.pdf`;
-        a.click();
-        URL.revokeObjectURL(url);
+        try { a.click(); }
+        finally { URL.revokeObjectURL(url); }
       }
     } catch { /* noop */ }
     finally { setDownloadingPdfId(null); }
@@ -339,19 +447,25 @@ export function useChat({ sessionId, language, onSessionUpdated }: UseChatOption
   // ─── Clear current session ─────────────────────────────────────────────────
 
   const clearChat = useCallback(() => {
+    epochRef.current++;
+    loadVersionRef.current++;
     abortRef.current?.abort();
+    abortRef.current = null;
     setMessages([]);
+    setLoadedSession(sessionId);
     setIsLoading(false);
     // Los mensajes se limpian en el backend via useChatSessions.clearActiveSession
     onSessionUpdated?.({ title: 'Nueva consulta', preview: '', messageCount: 0 });
-  }, [onSessionUpdated]);
+  }, [onSessionUpdated, sessionId]);
 
   return {
     messages,
     isLoading,
+    isLoadingHistory,
     isOnline,
     downloadingPdfId,
     sendQuery,
+    retry,
     abort,
     downloadPdf,
     clearChat,

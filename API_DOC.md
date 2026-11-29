@@ -1,691 +1,202 @@
-# API Documentation — IA Jurídica v2.1
+# API de IA Jurídica — rama v8
 
-> **Base URL (desarrollo):** `http://localhost:8000`  
-> **Base URL (producción):** ajustar según entorno de despliegue  
-> **Content-Type:** `application/json` (salvo `/upload-pdf` = `multipart/form-data`, `/legal-query-stream` = `application/x-ndjson`)
+Actualización: **2026-10-06**. Referencia de los contratos implementados; no una
+release. `APP_VERSION` configura la identidad de raíz, `/health` y OpenAPI.
+En desarrollo consulta `/docs` y `/openapi.json` para esquemas completos.
+La documentación interactiva está deshabilitada por defecto en producción.
 
----
+## Acceso y estado
 
-## Tabla de contenidos
-
-| Endpoint | Método | Descripción | Auth |
-|---|---|---|---|
-| [`/`](#-get-) | `GET` | Raíz — info de la API | No |
-| [`/health`](#-get-health) | `GET` | Estado de los componentes del sistema | No |
-| [`/legal-query`](#-post-legal-query) | `POST` | Consulta legal principal con RAG + validación | No |
-| [`/legal-query-stream`](#-post-legal-query-stream) | `POST` | Consulta legal con respuesta en streaming | No |
-| [`/documents`](#-get-documents) | `GET` | Lista de documentos indexados en RAG | No |
-| [`/knowledge-graph`](#-get-knowledge-graph) | `GET` | Datos del grafo de conocimiento | No |
-| [`/validation-stats`](#-get-validation-stats) | `GET` | Estadísticas del pipeline de validación | No |
-| [`/generate-pdf-report`](#-post-generate-pdf-report) | `POST` | Genera y descarga reporte PDF | No |
-| [`/upload-pdf`](#-post-upload-pdf) | `POST` | Sube y procesa un nuevo PDF (**admin**) | ✅ API Key |
-| [`/batch-process`](#-post-batch-process) | `POST` | Procesa todos los PDFs pendientes (**admin**) | ✅ API Key |
-| [`/evaluate-system`](#-post-evaluate-system) | `POST` | Ejecuta suite de evaluación (**admin**) | ✅ API Key |
-
----
-
-## Autenticación
-
-Los endpoints marcados con ✅ **API Key** requieren el header:
-
-```
-X-API-Key: <SECRET_KEY>
-```
-
-> En entorno de **desarrollo** (`ENVIRONMENT=development`), la verificación de API Key está deshabilitada y cualquier llamada es aceptada.
-
----
-
-## Rate Limiting
-
-Cuando `RATE_LIMIT_ENABLED=true`, el servidor limita las solicitudes a **100 requests por 15 minutos** por IP.  
-Si se supera el límite, la API responde con `HTTP 429 Too Many Requests`.
-
----
-
-## CORS
-
-El servidor permite peticiones desde los siguientes orígenes por defecto:
-
-- `http://localhost:3000`
-- `http://localhost:3001`
-
-Configurable vía variable de entorno `CORS_ORIGINS`.
-
----
-
-## Endpoints públicos
-
-### 🟢 `GET /`
-
-Retorna información básica de la API. Útil para verificar que el servidor esté levantado.
-
-**Response:**
-```json
-{
-  "message": "IA Jurídica API v2.1 - Sistema Legal con Docling, RAG y Validación Anti-Alucinación"
-}
-```
-
----
-
-### 🟢 `GET /health`
-
-Health check completo que reporta el estado de todos los componentes internos del sistema.
-
-**Response `200 OK`:**
-```json
-{
-  "status": "healthy",
-  "version": "2.0.0",
-  "environment": "development",
-  "components": {
-    "cohere": "ready",
-    "lightrag": "ready",
-    "pydantic_ai": "ready",
-    "context_engineer": "ready",
-    "response_validator": "ready",
-    "llm_optimizer": "ready"
-  }
-}
-```
-
-| Campo | Tipo | Descripción |
+| Ruta | Acceso | Propósito |
 |---|---|---|
-| `status` | `string` | `"healthy"` si todos los componentes críticos están listos, `"degraded"` si alguno falla |
-| `version` | `string` | Versión del sistema |
-| `environment` | `string` | `"development"` o `"production"` |
-| `components` | `object` | Estado individual de cada componente (`"ready"`, `"fallback"`, `"not_initialized"`, `"unavailable"`, `"error"`) |
+| `GET /` | Público | Identidad configurada de la API |
+| `GET /health` | Público | Componentes y `healthy`/`degraded`; HTTP 200 no implica corpus listo |
+| `GET /ready` | Público | 200 solo con corpus `ready`; 503 en otro estado |
+| `POST /session/bootstrap` | Público, limitado por IP | Cookie de principal anónimo firmada; `principal_id`, `expires_at` |
+| `POST /legal-query` | Principal anónimo | Respuesta JSON validada |
+| `POST /legal-query-stream` | Principal anónimo | Respuesta final transportada por NDJSON |
+| `POST /telemetry/stream` | Público, limitado por IP | Telemetría numérica del cliente (sin texto); 204 |
+| `GET /telemetry/stream/summary` | Admin | p50/p95 por etapa, resultados y líneas inválidas |
+| `POST /feedback` | Principal anónimo, limitado | 👍/👎 con motivo; el texto solo con `share_text` y 👎 |
+| `GET /feedback/queue`, `POST /feedback/queue/{item_id}/decision` | Admin (clave o rol `admin`) | Cola de candidatos al gold: aceptar o descartar |
+| `GET /quality/published` | Público | Métricas publicadas (agregados, sin texto de consultas) |
+| `GET /quality/admin/overview` | Admin (clave o rol `admin`) | Regresiones entre commits, colas de revisión, feedback y latencia |
+| `POST /generate-pdf-report` | Principal anónimo | PDF de consulta/respuesta suministradas por cliente |
+| `/chat/*` | Principal anónimo, excepto health | Conversaciones, mensajes y caché del propietario |
+| `POST /upload-pdf`, `POST /batch-process` | Admin | Ingesta documental |
+| `GET /documents`, `GET /knowledge-graph`, `GET /validation-stats` | Admin | Inspección de corpus/validación |
+| `POST /evaluate-system` | Admin | Harness de respuestas grabadas, sin LLM juez; no evalúa respuestas nuevas |
 
-**Componentes críticos** (determinan `status`): `cohere`, `lightrag`, `pydantic_ai`.
+La evaluación requiere el corpus, gold y cassette `legal_qa` disponibles en el
+backend; si faltan, responde 503. La imagen actual no copia los fixtures de
+`tests/`. Con cassette parcial, `success` es `false`; no inicia llamadas reales.
+Para reproducir el cassette experimental NVIDIA/Voyage usa `?provider=nvidia-voyage&limit=1`; el límite debe coincidir con los casos grabados.
 
-**Uso recomendado en el frontend:**
-- Llamar al iniciar la app para mostrar un banner de estado.
-- Polling opcional cada 30–60 segundos para detectar degradación del servicio.
+Las operaciones admin requieren **ambos** `ADMIN_ENDPOINTS_ENABLED=true` y
+`X-API-Key: <ADMIN_API_KEY>`. No uses `SECRET_KEY` ni hay bypass de desarrollo.
+Admin deshabilitado o clave incorrecta devuelve 403. No expongas la clave en frontend.
 
----
+## Sesión y consulta mínima
 
-### 🔵 `POST /legal-query`
-
-**Endpoint no-stream (respuesta única).** Procesa una consulta legal con el pipeline completo:
-1. Búsqueda RAG con reranking (Cohere)
-2. Context Engineering (enriquecimiento del prompt con contexto jurídico y cultural)
-3. Generación de respuesta con el LLM (Cohere `command-r7b-12-2024`)
-4. Pipeline de validación anti-alucinación (hallucination detection + cross-check + self-correction)
-5. Caché semántico (respuestas confiables se cachean por 1 hora)
-
-**Request body:**
-```json
-{
-  "query": "¿Cómo puedo denunciar violencia familiar?",
-  "language": "spanish",
-  "context": null
-}
-```
-
-| Campo | Tipo | Requerido | Default | Descripción |
-|---|---|---|---|---|
-| `query` | `string` (min 1 char) | ✅ | — | Consulta del usuario |
-| `language` | `string` | ❌ | `"spanish"` | Idioma de la respuesta: `"spanish"` o `"quechua"` |
-| `context` | `object \| null` | ❌ | `null` | Contexto adicional (no utilizado en versión actual) |
-
-**Response `200 OK`:**
-```json
-{
-  "success": true,
-  "query": "¿Cómo puedo denunciar violencia familiar?",
-  "language": "spanish",
-  "cached": false,
-  "response": {
-    "tema": "violencia_familiar",
-    "respuesta_espanol": "Para denunciar violencia familiar en Perú, debes...",
-    "respuesta_quechua": "(Traducción quechua no disponible)",
-    "pasos_recomendados": [
-      {
-        "paso": 1,
-        "descripcion": "Acude a la comisaría de Mujeres más cercana",
-        "documentos_requeridos": ["DNI"],
-        "plazo": null,
-        "lugar": "Comisaría de Mujeres"
-      }
-    ],
-    "recursos": [
-      {
-        "nombre": "Línea 113",
-        "tipo": "Línea de ayuda",
-        "contacto": "113",
-        "horario": "24/7",
-        "descripcion": "Atención gratuita para mujeres"
-      }
-    ],
-    "advertencias": [
-      {
-        "tipo": "Información",
-        "mensaje": "Esta orientación no reemplaza asesoría legal profesional",
-        "urgencia": "bajo"
-      }
-    ],
-    "fuentes": [
-      {
-        "nombre": "Ley 30364",
-        "tipo": "Ley",
-        "numero": null,
-        "enlace": null
-      }
-    ],
-    "confianza": 0.85,
-    "fecha_respuesta": "2026-02-22T15:00:00"
-  },
-  "sources": ["documento_legal_1.pdf", "ley_30364.pdf"],
-  "validation": {
-    "status": "passed",
-    "confidence": "high",
-    "confidence_score": 0.87,
-    "hallucination_risk": 0.12,
-    "is_grounded": true,
-    "corrections_applied": 0,
-    "flags": [],
-    "cross_check": {
-      "is_grounded": true,
-      "overlap_score": 0.78,
-      "ungrounded_claims": [],
-      "supporting_chunks": ["chunk_text_1", "chunk_text_2"]
-    },
-    "cultural_issues": [],
-    "warnings": [],
-    "processing_time_ms": 1234.5,
-    "validated_at": "2026-02-22T20:00:00"
-  },
-  "metadata": {
-    "rerank_scores": [0.95, 0.87, 0.76],
-    "retrieval_method": "hybrid",
-    "total_candidates": 12,
-    "enriched_context": {
-      "location": "Lima",
-      "legal_topic": "violencia_familiar",
-      "urgency": "alto"
-    },
-    "optimizer_stats": {
-      "total_queries": 5,
-      "cache_hits": 1,
-      "total_tokens_estimated": 4200
-    }
-  }
-}
-```
-
-#### Esquemas de los objetos de respuesta
-
-##### `response` — `GeneralLegalResponse`
-
-| Campo | Tipo | Descripción |
-|---|---|---|
-| `tema` | `string` (enum) | Tema detectado: `violencia_familiar`, `pension_alimentos`, `medidas_proteccion`, `regimen_visitas`, `denuncias_procesos` |
-| `respuesta_espanol` | `string` | Respuesta principal del LLM en español |
-| `respuesta_quechua` | `string` | Respuesta en quechua (si `language="quechua"`) |
-| `pasos_recomendados` | `LegalStep[]` | Lista de pasos del procedimiento |
-| `recursos` | `LegalResource[]` | Recursos institucionales disponibles |
-| `advertencias` | `LegalWarning[]` | Advertencias legales importantes |
-| `fuentes` | `LegalSource[]` | Fuentes legales citadas |
-| `confianza` | `float` [0–1] | Nivel de confianza interno del agente |
-| `fecha_respuesta` | `datetime` | Timestamp de la respuesta |
-
-##### `LegalStep`
-
-| Campo | Tipo | Descripción |
-|---|---|---|
-| `paso` | `int` | Número de paso |
-| `descripcion` | `string` | Descripción del paso |
-| `documentos_requeridos` | `string[]` | Documentos necesarios |
-| `plazo` | `string \| null` | Plazo estimado |
-| `lugar` | `string \| null` | Lugar donde realizar el paso |
-
-##### `LegalResource`
-
-| Campo | Tipo | Descripción |
-|---|---|---|
-| `nombre` | `string` | Nombre del recurso o institución |
-| `tipo` | `string` | Tipo (comisaría, juzgado, línea de ayuda, etc.) |
-| `contacto` | `string \| null` | Teléfono, dirección o contacto |
-| `horario` | `string \| null` | Horario de atención |
-| `descripcion` | `string` | Descripción breve |
-
-##### `LegalWarning`
-
-| Campo | Tipo | Descripción |
-|---|---|---|
-| `tipo` | `string` | Categoría de la advertencia |
-| `mensaje` | `string` | Texto de la advertencia |
-| `urgencia` | `string` (enum) | `bajo`, `medio`, `alto`, `critico` |
-
-##### `LegalSource`
-
-| Campo | Tipo | Descripción |
-|---|---|---|
-| `nombre` | `string` | Nombre de la fuente |
-| `tipo` | `string` | Tipo (`ley`, `código`, `artículo`) |
-| `numero` | `string \| null` | Número identificador |
-| `enlace` | `string \| null` | URL de la fuente |
-
-##### `validation` — `ValidationReport`
-
-| Campo | Tipo | Descripción |
-|---|---|---|
-| `status` | `string` (enum) | `passed`, `warned`, `corrected`, `failed` |
-| `confidence` | `string` (enum) | `high` (≥0.80), `medium` (≥0.55), `low` (<0.55) |
-| `confidence_score` | `float` [0–1] | Score numérico combinado (RAG + anti-hallucination + cross-check) |
-| `hallucination_risk` | `float` [0–1] | Riesgo estimado de alucinación |
-| `is_grounded` | `bool` | Si la respuesta está respaldada por el corpus RAG |
-| `corrections_applied` | `int` | Número de auto-correcciones aplicadas |
-| `flags` | `HallucinationFlag[]` | Patrones problemáticos detectados |
-| `cross_check` | `CrossCheckSummary \| null` | Resultado del cross-check RAG ↔ LLM |
-| `cultural_issues` | `string[]` | Observaciones de validación cultural |
-| `warnings` | `string[]` | Advertencias del pipeline |
-| `processing_time_ms` | `float` | Tiempo de procesamiento en milisegundos |
-| `validated_at` | `datetime` | Timestamp de la validación |
-
-**Guía para el frontend:**
-
-```
-validation.status === "failed"    → Mostrar advertencia prominente; sugerir asesoría profesional
-validation.status === "corrected" → Indicar que la respuesta fue revisada automáticamente
-validation.confidence === "low"   → Mostrar disclaimer de baja confianza
-validation.is_grounded === false  → Indicar que puede no estar respaldado por documentos
-```
-
-**Errores:**
-
-| Código | Situación |
-|---|---|
-| `500` | Error interno en el pipeline (RAG, LLM o validación) |
-
----
-
-### 🔵 `POST /legal-query-stream`
-
-Endpoint **streaming principal** del chat. Ejecuta el pipeline completo (RAG + Context Engineering + LLM + validación) y responde en **NDJSON** con eventos incrementales.
-
-**Request body:** Idéntico a `/legal-query`
-
-```json
-{
-  "query": "¿Qué es una medida de protección?",
-  "language": "spanish"
-}
-```
-
-**Response:**
-- **Content-Type:** `application/x-ndjson`
-- **Transfer-Encoding:** `chunked`
-- **Headers:** `Cache-Control: no-cache, no-transform`, `X-Accel-Buffering: no`
-
-Cada línea del stream es un JSON independiente (`\n` delimitado):
-
-1. Evento de texto parcial:
-```json
-{"type":"chunk","delta":"...texto incremental..."}
-```
-
-2. Evento final (payload estructurado completo):
-```json
-{
-  "type": "final",
-  "data": {
-    "success": true,
-    "query": "...",
-    "language": "spanish",
-    "cached": false,
-    "response": {"tema": "...", "respuesta_espanol": "...", "fecha_respuesta": "2026-02-25T01:00:00"},
-    "sources": [],
-    "validation": {"status": "warned"},
-    "metadata": {}
-  }
-}
-```
-
-3. Evento de error (si falla durante el stream):
-```json
-{"type":"error","error":"Legal query stream failed: ..."}
-```
-
-**Ejemplo de consumo en el frontend (JavaScript):**
 ```javascript
-const response = await fetch('http://localhost:8000/legal-query-stream', {
-  method: 'POST',
+const base = 'http://localhost:8000';
+await fetch(`${base}/session/bootstrap`, { method: 'POST', credentials: 'include' });
+const result = await fetch(`${base}/legal-query`, {
+  method: 'POST', credentials: 'include',
   headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ query: '¿Qué es una medida de protección?', language: 'spanish' })
+  body: JSON.stringify({ query: 'Consulta sintética de prueba', language: 'spanish' }),
 });
-
-const reader = response.body.getReader();
-const decoder = new TextDecoder();
-let buffer = '';
-let fullText = '';
-
-while (true) {
-  const { done, value } = await reader.read();
-  if (done) break;
-
-  buffer += decoder.decode(value, { stream: true });
-  let nl = buffer.indexOf('\n');
-
-  while (nl !== -1) {
-    const line = buffer.slice(0, nl);
-    buffer = buffer.slice(nl + 1);
-    if (line.trim()) {
-      const event = JSON.parse(line);
-      if (event.type === 'chunk') {
-        fullText += event.delta || '';
-      }
-      if (event.type === 'final') {
-        // event.data contiene validation, sources, metadata y response
-      }
-    }
-    nl = buffer.indexOf('\n');
-  }
-}
+if (!result.ok) throw new Error(`HTTP ${result.status}`);
+const data = await result.json();
 ```
 
-**Errores:**
+`query` debe ser no vacío tras trim, máximo **8000 caracteres**; idiomas admitidos
+`spanish` y `quechua`. `conversation_id` es opcional y debe pertenecer al principal.
+`context` es un objeto tipado, no un prompt arbitrario; consulta el esquema de
+`RequestContext`. Campos desconocidos se rechazan con 422. El servidor acota
+historial/contexto antes de construir el prompt; presupuesto excedido devuelve 422.
 
-| Código | Situación |
+Respuesta común: `success`, `query`, `language`, `cached`, `response`, `sources`,
+`validation`, `metadata`. En `metadata` se informa `pipeline=validated-before-delivery-v1`,
+estado de evidencia y traducción. `response` puede ser texto u objeto estructurado;
+no asumas siempre una única clave. Traducción quechua incompleta/no disponible
+conserva texto y advertencias. `validation.is_reliable` no certifica verdad jurídica.
+Sin documentos recuperados: abstención, sin fuentes y sin fiabilidad positiva.
+
+`metadata` también incluye, para que la interfaz explique la respuesta sin inventar nada:
+
+| Campo | Contenido |
 |---|---|
-| `500` | Error al iniciar el stream antes de enviar eventos |
+| `evidence_status` | `retrieved` o `insufficient_evidence` (abstención) |
+| `citations` | `[{key, text, status, source, excerpt}]`: cada norma citada (Ley, artículo, Casación, D.S.) y si aparece (`verified`) o no (`unverified`) en las fuentes recuperadas; `excerpt` es texto del corpus, nunca del modelo |
+| `evidence` | `[{source, relevance, excerpt}]`: fuentes recuperadas con un extracto de hasta 240 caracteres |
+| `timings` | `total_ms`, `stages` y `cache_hit` (ver NDJSON) |
+| `translation` | Solo con `language=quechua`: `success`, `complete`, `warning`, `review_required` (siempre `true`), `fallback_to_spanish`, `quality` (`alta` \| `media` \| `baja`), `reasons` y `basis` |
 
-> **Nota:** El evento `final` ya incluye `validation`, `sources` y `metadata`; no hace falta una segunda llamada para completar la respuesta del chat.
+El aviso de revisión de la traducción **no** va pegado al texto: vive solo en `metadata.translation.warning`.
+Con `fallback_to_spanish=true` la respuesta conserva el español. `quality` es una estimación automática sin
+referencia (idioma del resultado, texto sin traducir, referencias legales conservadas y longitud); `alta` no
+significa que un hablante nativo la haya revisado.
 
----
+Que una cita sea `verified` solo significa que aparece en el texto recuperado: no acredita
+vigencia ni que la norma diga lo que la respuesta le atribuye.
 
-### 🟢 `GET /documents`
+## NDJSON v1: etapas en vivo, texto solo validado
 
-Lista todos los documentos actualmente indexados en el motor RAG.
+`POST /legal-query-stream` acepta el mismo payload. La autorización (401) y la
+conversación ajena o inexistente (404) se resuelven **antes** de abrir el stream;
+el resto del pipeline corre mientras el stream ya está abierto. Cada línea es un
+evento `{v, seq, request_id, type, ...}` (`v` = 1, `seq` consecutivo desde 0,
+`request_id` = cabecera `X-Request-ID`):
 
-**Response `200 OK`:**
 ```json
-{
-  "success": true,
-  "documents": [
-    {
-      "id": "ley_30364.pdf",
-      "title": "ley_30364.pdf",
-      "document_type": "legal_pdf",
-      "source": "upload-pdf"
-    }
-  ]
-}
+{"v":1,"seq":0,"request_id":"3f1c…","type":"meta","data":{"language":"spanish"}}
+{"v":1,"seq":1,"request_id":"3f1c…","type":"stage","stage":"retrieval","status":"start"}
+{"v":1,"seq":2,"request_id":"3f1c…","type":"stage","stage":"retrieval","status":"end","elapsed_ms":412.5}
+{"v":1,"seq":7,"request_id":"3f1c…","type":"chunk","delta":"Contenido final validado"}
+{"v":1,"seq":8,"request_id":"3f1c…","type":"final","data":{"success":true,"metadata":{"timings":{"total_ms":2310.4,"stages":{"retrieval":412.5},"cache_hit":false}}}}
+{"v":1,"seq":9,"request_id":"3f1c…","type":"done"}
 ```
 
-**Uso en el frontend:** Mostrar al usuario qué documentos cubre el sistema.
+Etapas (`stage`): `translate_in`, `retrieval`, `generation`, `validation` y
+`translate_out`; solo aparecen las que se ejecutan. El texto (`chunk`) se envía
+únicamente cuando ya está validado: nunca hay borradores. Un fallo posterior a
+la apertura emite un único `error` y luego `done`, sin `final`:
 
----
-
-### 🟢 `GET /knowledge-graph`
-
-Retorna los datos del grafo de conocimiento construido por LightRAG a partir del corpus legal.
-
-**Response `200 OK`:**
 ```json
-{
-  "success": true,
-  "graph": {
-    "nodes": [...],
-    "edges": [...]
-  }
-}
+{"v":1,"seq":3,"request_id":"3f1c…","type":"error","code":"RETRIEVAL_UNAVAILABLE","message":"Legal retrieval unavailable","retryable":true}
 ```
 
-> La estructura exacta de `graph` depende del estado de LightRAG. Puede variar según documentos procesados.
+`code` es uno de `RETRIEVAL_UNAVAILABLE`, `GENERATION_UNAVAILABLE`,
+`TRANSLATION_UNAVAILABLE`, `TIMEOUT` (`STREAM_PIPELINE_TIMEOUT_SECONDS`, 120 s por
+defecto) o `INTERNAL_ERROR` (no reintentable). El mensaje es fijo: nunca repite
+la consulta ni el texto de una excepción. `final.data.metadata.timings` lleva
+`total_ms`, `stages` (milisegundos por etapa) y `cache_hit`; los tiempos no se
+guardan en la caché de respuestas.
 
----
+`StreamGuard` verifica todo lo que sale: esquema, `seq` consecutivo, un único terminal seguido de un único
+`done`, y que el `chunk` coincida con el texto del `final`. Si el origen se queda mudo más de
+`STREAM_IDLE_TIMEOUT_SECONDS` (135 s por defecto) emite `error` `TIMEOUT`; ante cualquier violación el
+cliente recibe `INTERNAL_ERROR` en lugar de datos dudosos y se registra solo el tipo de violación.
 
-### 🟢 `GET /validation-stats`
+El cliente debe tolerar BOM, CRLF y líneas partidas, descartar o reparar líneas inválidas contándolas,
+deduplicar por `seq` y, si falta el `final`, usar el `chunk` avisando de que la respuesta es parcial
+(`frontend/src/application/legal/stream/ndjsonParser.ts`). Al terminar envía, con `navigator.sendBeacon`, una
+telemetría de **solo números** y el `request_id` a `POST /telemetry/stream` (cuerpo JSON de hasta 4 KB, sin
+campos extra; límite `TELEMETRY_RATE_LIMIT`, 120/minuto): resultado, `ttfb_ms`, `total_ms`, `stage_ms` y
+contadores de líneas válidas/inválidas/reparadas/duplicadas. Nunca texto de consultas ni de respuestas.
+`GET /telemetry/stream/summary` (admin) agrega los últimos 2000 streams en memoria.
 
-Retorna estadísticas del pipeline de validación y del optimizador de tokens. Útil para un panel de monitoreo en el frontend.
+El contrato se define en `backend/models/stream_events.py` y se exporta a
+`backend/contracts/stream_event.v1.schema.json` y a
+`frontend/src/domain/legal/streamEvents.generated.ts`. Se envían
+`Content-Type: application/x-ndjson`, `Cache-Control: no-cache, no-transform`
+y `X-Accel-Buffering: no`. El cliente debe gestionar líneas partidas entre lecturas,
+UTF-8 incremental, cancelación y errores HTTP antes del primer evento.
 
-**Response `200 OK`:**
-```json
-{
-  "success": true,
-  "optimizer": {
-    "total_queries": 42,
-    "cache_hits": 8,
-    "cache_hit_rate": 0.19,
-    "total_tokens_estimated": 87400
-  },
-  "rag_engine": {
-    "total_documents": 15,
-    "total_chunks": 320
-  },
-  "validation_config": {
-    "hallucination_threshold": 0.7,
-    "cross_check_threshold": 0.55,
-    "min_confidence_score": 0.3,
-    "self_correction_retries": 2
-  }
-}
-```
+## Feedback y calidad
 
-| Campo | Tipo | Descripción |
-|---|---|---|
-| `optimizer.cache_hit_rate` | `float` [0–1] | Porcentaje de consultas respondidas desde caché |
-| `validation_config` | `object` | Umbrales actuales del pipeline de validación |
+`POST /feedback` recibe `{request_id, rating: up|down, reason?, comment?, conversation_id?, language,
+evidence_status?, translation_quality?, share_text}`. Un 👎 exige `reason` (`incorrecta`, `incompleta`, `sin_fuentes`,
+`mala_traduccion`, `confusa`, `otro`) y un 👍 no lleva motivo. Se guardan solo etiquetas, números y un hash del
+propietario; la consulta y la respuesta se guardan **únicamente** con 👎 y `share_text=true` (el servidor las lee de una
+conversación del propio propietario) y entran a la cola de candidatos, pendiente de revisión humana. Un candidato
+aceptado no se agrega al gold: se exporta como esqueleto para que abogados redacten los hechos y citas. Un voto por
+persona y petición (el último prevalece). Límite `FEEDBACK_RATE_LIMIT` (30/hora). `FEEDBACK_DIR` define dónde se guarda.
 
----
+`GET /quality/published` devuelve `docs/quality/published.json`: solo se publica lo medido con un sistema real; las
+líneas base sintéticas figuran como «no medido». Las vistas de administración aceptan `X-API-Key` o una sesión de
+persona con el rol `admin` (la clave nunca va al navegador). Límite `QUALITY_RATE_LIMIT` (60/minuto).
 
-### 🔵 `POST /generate-pdf-report`
+## Chat persistente
 
-Genera un reporte PDF de una respuesta legal y lo devuelve como descarga directa.
+Rutas principales: `POST/GET /chat/conversations`,
+`GET/PUT/DELETE /chat/conversations/{conversation_id}` y `POST /chat/message`.
+El GET de conversación incluye el historial; no hay un endpoint independiente
+de mensajes por conversación.
+Consulta OpenAPI para continuación, stats, invalidación y health.
+El cliente no elige `user_id`: la identidad se obtiene de la cookie firmada.
+Acceder a una conversación ajena devuelve 404 sin revelar su existencia.
+PostgreSQL no disponible devuelve 503; no se fabrican mensajes/conversaciones.
 
-**Request body:**
-```json
-{
-  "query": "¿Cómo denuncio violencia familiar?",
-  "response": {
-    "tema": "violencia_familiar",
-    "respuesta_espanol": "Para denunciar...",
-    "respuesta_quechua": "...",
-    "pasos_recomendados": [],
-    "recursos": [],
-    "advertencias": [],
-    "fuentes": [],
-    "confianza": 0.85,
-    "fecha_respuesta": "2026-02-22T15:00:00"
-  }
-}
-```
+## PDF e ingesta
 
-| Campo | Tipo | Requerido | Descripción |
-|---|---|---|---|
-| `query` | `string` (min 1 char) | ✅ | Consulta original del usuario |
-| `response` | `object` | ✅ | Objeto `response` obtenido de `/legal-query` |
+`POST /generate-pdf-report`: JSON con `query` y `response` (objeto). Devuelve
+`application/pdf`, adjunto `reporte_legal.pdf`, `Cache-Control: no-store`.
+Renderiza el contenido proporcionado, **no vuelve a validar ni autentica sus fuentes**.
+500: `PDF generation failed`; 503: `PDF generation unavailable`.
 
-**Response `200 OK`:**
-- **Content-Type:** `application/pdf`
-- **Content-Disposition:** `attachment; filename="reporte_legal.pdf"`
-- Body: bytes del archivo PDF
+`POST /upload-pdf`: multipart, campo `file`, extensión `.pdf`, MIME
+`application/pdf`, firma `%PDF-`, archivo no vacío, máximo `MAX_FILE_SIZE`
+(50 MiB por defecto). Nombre del servidor UUID, no ruta elegida por el cliente.
+Errores: 400 formato/firma, 413 tamaño, 500 procesamiento.
+Retorna `filename`, `original_filename`, `evidence_id`,
+`graph_write_state=unverified`. Se preserva evidencia de bytes y Markdown con
+SHA-256 antes de la escritura RAG; ese estado no confirma procedencia ni autoridad legal.
+`/batch-process` recorre los PDFs locales pendientes, no una cola cloud.
 
-**Errores:**
+## Errores y límites
 
-| Código | Situación |
+| Código | Interpretación |
 |---|---|
-| `200` (con `success: false`) | `reportlab` no instalado en el servidor |
-| `500` | Error generando el PDF |
+| 401 | Cookie de principal ausente, inválida o expirada |
+| 403 | Administración deshabilitada / clave incorrecta |
+| 404 | Conversación inexistente o ajena |
+| 422 | Payload, idioma o presupuesto de contexto inválido |
+| 429 | Límite de uso excedido |
+| 502 | Generación sin respuesta utilizable |
+| 503 | Corpus, retrieval, traducción de consulta o persistencia no disponibles |
+| 500 | Error interno; detalles sanitizados |
 
-**Ejemplo de descarga en el frontend:**
-```javascript
-const res = await fetch('http://localhost:8000/generate-pdf-report', {
-  method: 'POST',
-  headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ query, response: legalQueryResponse.response })
-});
+Límites configurables por ruta, no un único límite global de 100/15 minutos:
+`LLM_RATE_LIMIT=10/minute`, `CONVERSATION_CREATE_RATE_LIMIT=20/hour`,
+`ADMIN_RATE_LIMIT=5/hour`, `SESSION_BOOTSTRAP_RATE_LIMIT=20/hour`.
+En producción, `RATE_LIMIT_STORAGE_URI` debe ser compartido entre workers.
 
-if (res.ok && res.headers.get('content-type') === 'application/pdf') {
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = 'reporte_legal.pdf';
-  a.click();
-}
-```
+## OAuth es otro contrato
 
----
-
-## Endpoints de administración (requieren `X-API-Key`)
-
-### 🔴 `POST /upload-pdf`
-
-Sube un archivo PDF, lo procesa con Docling y lo indexa en el motor RAG.
-
-**Request:** `multipart/form-data`
-
-| Campo del formulario | Tipo | Requerido | Descripción |
-|---|---|---|---|
-| `file` | `File` (.pdf) | ✅ | Archivo PDF a procesar |
-
-**Headers adicionales:**
-```
-X-API-Key: <SECRET_KEY>
-Content-Type: multipart/form-data
-```
-
-**Response `200 OK`:**
-```json
-{
-  "success": true,
-  "filename": "ley_30364.pdf",
-  "processed_path": "/app/docs/processed/ley_30364.pdf.md",
-  "message": "PDF procesado correctamente con Docling"
-}
-```
-
-**Errores:**
-
-| Código | Situación |
-|---|---|
-| `400` | El archivo no tiene extensión `.pdf` |
-| `403` | API Key inválida o ausente (en producción) |
-| `500` | Error durante el procesamiento con Docling |
-
----
-
-### 🔴 `POST /batch-process`
-
-Procesa todos los archivos PDF que estén en el directorio `docs/raw_pdfs/` del servidor que aún no hayan sido procesados.
-
-**Headers requeridos:** `X-API-Key: <SECRET_KEY>`
-
-**Response `200 OK`:**
-```json
-{
-  "success": true,
-  "processed": 5,
-  "failed": 1,
-  "details": [
-    { "filename": "ley_30364.pdf", "status": "ok" },
-    { "filename": "codigo_civil.pdf", "status": "failed", "error": "..." }
-  ]
-}
-```
-
----
-
-### 🔴 `POST /evaluate-system`
-
-Ejecuta la suite de evaluación completa con DeepEval sobre el sistema RAG + LLM.
-
-**Headers requeridos:** `X-API-Key: <SECRET_KEY>`
-
-**Response `200 OK`:**
-```json
-{
-  "success": true,
-  "results": {
-    "faithfulness": 0.91,
-    "answer_relevancy": 0.87,
-    "contextual_precision": 0.83
-  }
-}
-```
-
-> Requiere que `DEEPEVAL_API_KEY` esté configurada. Si la suite no fue inicializada, retornará `500`.
-
----
-
-## Tipos enumerados de referencia
-
-### `UrgencyLevel` (urgencia)
-
-| Valor | Descripción |
-|---|---|
-| `"bajo"` | Sin urgencia inmediata |
-| `"medio"` | Requiere atención en días |
-| `"alto"` | Requiere atención urgente |
-| `"critico"` | Emergencia, actuar de inmediato |
-
-### `LegalTopic` (tema)
-
-| Valor | Descripción |
-|---|---|
-| `"violencia_familiar"` | Violencia familiar / doméstica |
-| `"pension_alimentos"` | Pensión de alimentos |
-| `"medidas_proteccion"` | Medidas de protección |
-| `"regimen_visitas"` | Régimen de visitas |
-| `"denuncias_procesos"` | Denuncias y procesos generales |
-
-### `ValidationStatus` (estado de validación)
-
-| Valor | Descripción | Acción recomendada en UI |
-|---|---|---|
-| `"passed"` | Sin problemas detectados | Mostrar respuesta normalmente |
-| `"warned"` | Advertencias, respuesta válida | Mostrar disclaimer leve |
-| `"corrected"` | Se aplicó auto-corrección | Indicar revisión automática |
-| `"failed"` | No superó umbral mínimo | Advertir y sugerir asesoría profesional |
-
-### `ConfidenceLevel` (nivel de confianza)
-
-| Valor | Score numérico | Descripción |
-|---|---|---|
-| `"high"` | ≥ 0.80 | Alta confianza, respuesta bien respaldada |
-| `"medium"` | ≥ 0.55 | Confianza media, usar con precaución |
-| `"low"` | < 0.55 | Baja confianza, mostrar advertencia prominente |
-
----
-
-## Flujo recomendado para el chat del frontend
-
-```
-Usuario escribe consulta
-        │
-        ▼
-[Opcional] GET /health  ──── sistema degradado? ──── Mostrar banner de advertencia
-        │
-        ▼
-POST /legal-query-stream          ← Para respuesta inmediata (streaming)
-  ├── Eventos `chunk` → Mostrar texto a medida que llega
-  └── Evento `final`  → Obtener validation + sources + metadata
-          │
-          ├── validation.status === "failed"  → Advertencia prominente
-          ├── validation.confidence === "low" → Disclaimer
-          ├── sources[]                        → Lista de fuentes citadas
-          └── response.pasos_recomendados[]   → Renderizar como lista numerada
-                    │
-                    ▼
-        [Botón] POST /generate-pdf-report  ← Descarga del resumen en PDF
-```
-
----
-
-## Variables de entorno requeridas en el backend
-
-| Variable | Descripción |
-|---|---|
-| `COHERE_API_KEY` | API Key de Cohere (obligatoria) |
-| `SECRET_KEY` | Clave para endpoints de administración |
-| `ENVIRONMENT` | `development` o `production` |
-| `CORS_ORIGINS` | Lista de orígenes permitidos (JSON array) |
-| `RATE_LIMIT_ENABLED` | `true` / `false` |
-| `CACHE_TTL` | TTL del caché semántico en segundos (default: 3600) |
-
----
-
-*Última actualización: 2026-02-25 — IA Jurídica v2.1*
+`/auth/google`, `/auth/google/callback`, `/auth/login`, `/auth/refresh`, `/auth/me`
+y `/auth/logout` corresponden al módulo de cuentas heredado. No equivalen al
+principal anónimo del chat ni realizan migración automática de historial.
+Consulta [OAuth y limitaciones](OAUTH_SETUP.md) antes de exponerlo públicamente.
+Pruebas y evaluación: [guía única](tests/README.md).

@@ -15,6 +15,7 @@ except ImportError:
     logger.warning("langdetect no disponible. Usando detección basada en reglas.")
     LANGDETECT_AVAILABLE = False
 
+from utils.language_signals import detect_language as detect_language_signals
 from .language_config import LanguageConfig, LanguageCode
 
 class LanguageDetector:
@@ -89,14 +90,19 @@ class LanguageDetector:
         """
         Detecta el idioma del texto
         
-        Args:
+        Argumentos:
             text: Texto a analizar
             fallback: Idioma por defecto si no se puede detectar
             
-        Returns:
+        Retorna:
             Código de idioma detectado
         """
         try:
+            # Reuse the signals used to check translated output. Keep the
+            # legacy path for short or ambiguous strings, where it abstains.
+            from_signals = detect_language_signals(text)
+            if from_signals != "unknown":
+                return from_signals
             # Limpiar texto
             clean_text = self._clean_text(text)
             
@@ -116,7 +122,7 @@ class LanguageDetector:
                 if auto_result:
                     return auto_result
             
-            # Fallback a resultado de reglas
+            # Alternativa: resultado de las reglas
             return rule_result
             
         except Exception as e:
@@ -265,7 +271,7 @@ class LanguageDetector:
         """
         Detecta idioma con nivel de confianza
         
-        Returns:
+        Retorna:
             Tuple con (idioma_detectado, confianza)
         """
         try:
@@ -322,7 +328,7 @@ class LanguageDetector:
         """
         Detecta variante regional del quechua
         
-        Returns:
+        Retorna:
             Código de variante detectada o None
         """
         # Indicadores por variante
@@ -383,11 +389,11 @@ class LanguageDetector:
         """
         Detecta si el texto mezcla idiomas
         
-        Args:
+        Argumentos:
             text: Texto a analizar
             threshold: Umbral para considerar mezcla
             
-        Returns:
+        Retorna:
             True si detecta mezcla de idiomas
         """
         stats = self.get_detection_stats(text)

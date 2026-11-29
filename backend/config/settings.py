@@ -1,7 +1,15 @@
 from pydantic_settings import BaseSettings, SettingsConfigDict
-from typing import List, Optional, Dict, Any
+from pydantic import Field, SecretStr
+from typing import List, Optional, Dict, Any, Literal
+import logging
 import os
 from pathlib import Path
+from dotenv import load_dotenv
+
+logger = logging.getLogger("ia_juridica.config")
+
+# El entorno del proceso (p. ej. el perfil de dev:full) prevalece sobre .env.
+load_dotenv(override=False)
 
 class Settings(BaseSettings):
     """Configuración centralizada del sistema IA Jurídica"""
@@ -15,52 +23,61 @@ class Settings(BaseSettings):
     
     # Configuración del Servidor
     APP_NAME: str = "IA Jurídica"
-    APP_VERSION: str = "2.0.0"
+    APP_VERSION: str = "v8"
     DEBUG: bool = False
-    HOST: str = "0.0.0.0"
+    HOST: str = os.getenv("HOST", "0.0.0.0")
     PORT: int = 8000
     
     # Entorno
     NODE_ENV: str = "development"
     ENVIRONMENT: str = "development"
     
-    # Configuración de Base de Datos
-    DATABASE_HOST: str = os.getenv("DATABASE_HOST", "localhost")
-    DATABASE_PORT: int = int(os.getenv("DATABASE_PORT", "5433"))
-    DATABASE_NAME: str = os.getenv("DATABASE_NAME", "juridica_db")
-    DATABASE_USER: str = os.getenv("DATABASE_USER", "postgres")
-    DATABASE_PASSWORD: str = os.getenv("DATABASE_PASSWORD", "")
-    DATABASE_URL: str = os.getenv("DATABASE_URL", f"postgresql://{DATABASE_USER}:{DATABASE_PASSWORD}@{DATABASE_HOST}:{DATABASE_PORT}/{DATABASE_NAME}")
-    
-    # Configuración de SQLAlchemy para PostgreSQL (chat persistente)
-    # Usando psycopg en lugar de asyncpg por compatibilidad con Windows
-    SQLALCHEMY_DATABASE_URL: str = os.getenv("SQLALCHEMY_DATABASE_URL", f"postgresql+psycopg://{DATABASE_USER}:{DATABASE_PASSWORD}@{DATABASE_HOST}:{DATABASE_PORT}/{DATABASE_NAME}")
+    # Configuración de Base de Datos (SurrealDB)
+    # SurrealDB publishes host port 8010: 8000 belongs to the FastAPI backend.
+    SURREAL_URL: str = os.getenv("SURREAL_URL", "ws://127.0.0.1:8010/rpc")
+    SURREAL_USER: str = os.getenv("SURREAL_USER", "root")
+    SURREAL_PASSWORD: str = os.getenv("SURREAL_PASSWORD", "root")
+    SURREAL_NAMESPACE: str = os.getenv("SURREAL_NAMESPACE", "ia_juridica")
     
     # Configuración de Redis
-    REDIS_URL: str = "redis://localhost:6379"
-    REDIS_HOST: str = "localhost"
-    REDIS_PORT: int = 6379
-    REDIS_DB: int = 0
-    REDIS_PASSWORD: Optional[str] = None
-    
-    # Configuración de SQLAlchemy
-    SQLALCHEMY_ECHO: bool = False
-    SQLALCHEMY_POOL_SIZE: int = 10
-    SQLALCHEMY_MAX_OVERFLOW: int = 20
+    REDIS_URL: str = os.getenv("REDIS_URL", "redis://127.0.0.1:6379")
+    REDIS_HOST: str = os.getenv("REDIS_HOST", "localhost")
+    REDIS_PORT: int = int(os.getenv("REDIS_PORT", "6379"))
+    REDIS_DB: int = int(os.getenv("REDIS_DB", "0"))
+    REDIS_PASSWORD: Optional[str] = os.getenv("REDIS_PASSWORD", None)
+
+    # Configuración de JWT
+    JWT_SECRET_KEY: str = os.getenv("JWT_SECRET_KEY", "CLAVE_SECRETA_DESAROLLO_IA_JURIDICA")
+    JWT_REFRESH_SECRET_KEY: str = os.getenv("JWT_REFRESH_SECRET_KEY", "CLAVE_REFRESH_DESAROLLO_IA_JURIDICA")
+    JWT_ALGORITHM: str = "HS256"
+    JWT_ACCESS_TOKEN_EXPIRE_MINUTES: int = 15
+    JWT_REFRESH_TOKEN_EXPIRE_DAYS: int = 7
     
     # Configuración de OpenAI (legacy)
     OPENAI_API_KEY: str = ""
     OPENAI_MODEL: str = "gpt-5-mini"
     OPENAI_MAX_COMPLETION_TOKENS: int = 1500
     OPENAI_TEMPERATURE: float = 0.7
+
+    # Recuperación SAT híbrida con Voyage dense + rerank (cacheados en SurrealDB sat_voyage).
+    SAT_VOYAGE_ENABLED: bool = True
+    VOYAGE_API_KEY: SecretStr = SecretStr("")
+    VOYAGE_DIMENSION: Literal[256, 512, 1024, 2048] = 1024
+    VOYAGE_DAILY_REQUESTS: int = Field(default=1000, ge=1, le=50000)
+    VOYAGE_DAILY_TOKEN_RESERVATION: int = Field(default=2000000, ge=1)
+    VOYAGE_REQUESTS_PER_MINUTE: int = Field(default=60, ge=1)
+    VOYAGE_TOKEN_BOUND_PER_MINUTE: int = Field(default=120000, ge=1)
+    VOYAGE_RERANK_MAX_BYTES: int = Field(default=32000, ge=4096, le=550000)
     
     # Configuración de Cohere (principal)
     COHERE_API_KEY: str = os.getenv("COHERE_API_KEY", "")
     COHERE_EMBED_MODEL: str = "embed-multilingual-v3.0"
     COHERE_RERANK_MODEL: str = "rerank-multilingual-v3.0"
     COHERE_LLM_MODEL: str = "command-r7b-12-2024"
-    COHERE_MAX_TOKENS: int = 512
-    COHERE_TEMPERATURE: float = 0.3
+    COHERE_MAX_TOKENS: int = 4096
+    COHERE_TEMPERATURE: float = 0.2
+    COHERE_THINKING_ENABLED: bool = False
+    COHERE_THINKING_TOKEN_BUDGET: Optional[int] = Field(default=None, ge=1)
     
     # Configuración de Neo4j
     NEO4J_URI: str = os.getenv("NEO4J_URI", "bolt://localhost:7687")
@@ -77,14 +94,21 @@ class Settings(BaseSettings):
     RERANK_CANDIDATES: int = 50
     
     # Configuración de Documentos
-    DOCS_ROOT_DIR: str = "./docs"
-    RAW_PDF_DIR: str = "./docs/raw_pdfs"
-    PROCESSED_DIR: str = "./docs/processed"
-    KNOWLEDGE_GRAPH_DIR: str = "./docs/knowledge_graph"
-    FAILED_DIR: str = "./docs/failed"
-    
+    DOCS_ROOT_DIR: str = "../docs"
+    RAW_PDF_DIR: str = "../docs/raw_pdfs"
+    PROCESSED_DIR: str = "../docs/processed"
+    KNOWLEDGE_GRAPH_DIR: str = "../docs/knowledge_graph"
+    FAILED_DIR: str = "../docs/failed"
+
+    # Configuración de carga de documentos (Contexto Largo vs RAG)
+    MAX_UPLOAD_TOKENS: int = int(os.getenv("MAX_UPLOAD_TOKENS", "5000"))  # Umbral para contexto largo
+    ENABLE_UPLOAD_RAG_FALLBACK: bool = os.getenv("ENABLE_UPLOAD_RAG_FALLBACK", "true").lower() == "true"
+
     # Configuración de RAG
-    RAG_ENGINE: str = "lightrag"
+    # SAT es el motor por defecto: corpus normativo versionado y trazable.
+    # lightrag queda como alternativa experimental del grafo probabilístico.
+    RAG_ENGINE: str = "sat"
+    SAT_AS_OF: Optional[str] = None
     EMBEDDING_MODEL: str = "embed-multilingual-v3.0"
     EMBEDDING_DIM: int = 1024
     MAX_CHUNK_SIZE: int = 1000
@@ -104,7 +128,6 @@ class Settings(BaseSettings):
     
     # Configuración de Seguridad
     SECRET_KEY: str = "your-secret-key-change-in-production"
-    JWT_ALGORITHM: str = "HS256"
     JWT_EXPIRE_MINUTES: int = 30
     ANONYMOUS_SESSION_SECRET: str = "local-development-session-secret-change-me"
     ANONYMOUS_SESSION_COOKIE_NAME: str = "ia_juridica_session"
@@ -116,6 +139,15 @@ class Settings(BaseSettings):
     ADMIN_API_KEY: Optional[str] = None
     API_DOCS_ENABLED: Optional[bool] = None
     
+    # Configuración OAuth 2.0 Google
+    GOOGLE_CLIENT_ID: str = os.getenv("GOOGLE_CLIENT_ID", "")
+    GOOGLE_CLIENT_SECRET: str = os.getenv("GOOGLE_CLIENT_SECRET", "")
+    GOOGLE_REDIRECT_URI: str = os.getenv("GOOGLE_REDIRECT_URI", "http://localhost:8000/auth/google/callback")
+    GOOGLE_FRONTEND_CALLBACK_URI: str = os.getenv("GOOGLE_FRONTEND_CALLBACK_URI", "http://localhost:3000/auth/callback")
+    GOOGLE_AUTHORIZATION_URL: str = "https://accounts.google.com/o/oauth2/v2/auth"
+    GOOGLE_TOKEN_URL: str = "https://oauth2.googleapis.com/token"
+    GOOGLE_USERINFO_URL: str = "https://www.googleapis.com/oauth2/v2/userinfo"
+    
     # Configuración de Rate Limiting
     RATE_LIMIT_ENABLED: bool = True
     RATE_LIMIT_REQUESTS: int = 100
@@ -124,15 +156,23 @@ class Settings(BaseSettings):
     RATE_LIMIT_MAX_REQUESTS: int = 100
     RATE_LIMIT_STORAGE_URI: str = "memory://"
     LLM_RATE_LIMIT: str = "10/minute"
+    STREAM_PIPELINE_TIMEOUT_SECONDS: float = float(os.getenv("STREAM_PIPELINE_TIMEOUT_SECONDS", "120"))
+    # Red de seguridad del watchdog de StreamGuard: debe superar al plazo del pipeline.
+    STREAM_IDLE_TIMEOUT_SECONDS: float = float(os.getenv("STREAM_IDLE_TIMEOUT_SECONDS", "135"))
     CONVERSATION_CREATE_RATE_LIMIT: str = "20/hour"
     ADMIN_RATE_LIMIT: str = "5/hour"
+    TELEMETRY_RATE_LIMIT: str = "120/minute"
+    FEEDBACK_RATE_LIMIT: str = "30/hour"
+    QUALITY_RATE_LIMIT: str = "60/minute"
+    # Cola de feedback (JSON local). Con disco efímero se pierde al reiniciar.
+    FEEDBACK_DIR: str = os.getenv("FEEDBACK_DIR", "./data/feedback")
     SESSION_BOOTSTRAP_RATE_LIMIT: str = "20/hour"
     
     # Configuración de CORS
-    CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://localhost:3001", "https://ia-juridica-frontend-web.onrender.com"]
+    CORS_ORIGINS: List[str] = ["http://localhost:3000", "http://localhost:3001"]
     CORS_ALLOW_CREDENTIALS: bool = True
     CORS_ALLOW_METHODS: List[str] = ["GET", "POST", "PUT", "DELETE", "OPTIONS"]
-    CORS_ALLOW_HEADERS: List[str] = ["Content-Type", "X-API-Key", "X-Request-ID"]
+    CORS_ALLOW_HEADERS: List[str] = ["Content-Type", "X-API-Key", "X-Request-ID", "Authorization", "Cookie"]
     
     # Configuración de Archivos
     MAX_FILE_SIZE: int = 50 * 1024 * 1024
@@ -141,6 +181,9 @@ class Settings(BaseSettings):
     # Configuración de Traducción
     TRANSLATION_ENABLED: bool = True
     TRANSLATION_METHOD: str = "google_translate"
+
+    # Configuración de HuggingFace
+    HF_HOME: Optional[str] = os.getenv("HF_HOME", None)
     
     # Configuración de Monitoreo
     OPIK_ENABLED: bool = False
@@ -156,6 +199,10 @@ class Settings(BaseSettings):
     PDF_GENERATION_ENABLED: bool = True
     PDF_TEMPLATE_DIR: str = "./templates/pdf"
     PDF_OUTPUT_DIR: str = "./temp/pdfs"
+
+    # SAT no usa LLM en la ingesta. Solo habilitar para comparación con el legado
+    # después de aceptar su coste y su grafo no autoritativo.
+    SAT_INGESTION_LEGACY_RAG: bool = False
     
     def __init__(self, **kwargs):
         super().__init__(**kwargs)
@@ -173,9 +220,15 @@ class Settings(BaseSettings):
             self.PDF_OUTPUT_DIR,
             self.PDF_TEMPLATE_DIR
         ]
-        
+
+        # No crear HF_HOME automáticamente porque podría estar en otra unidad
+        # HuggingFace lo creará cuando sea necesario
+
         for directory in directories:
-            Path(directory).mkdir(parents=True, exist_ok=True)
+            try:
+                Path(directory).mkdir(parents=True, exist_ok=True)
+            except (OSError, PermissionError) as e:
+                logger.warning("Could not create directory %s: %s", directory, type(e).__name__)
     
     def is_development(self) -> bool:
         return self.DEBUG or self.ENVIRONMENT.lower() == "development"
@@ -192,7 +245,7 @@ class Settings(BaseSettings):
         return self.is_production() or self.ANONYMOUS_SESSION_COOKIE_SECURE
     
     def get_openai_config(self) -> dict:
-        """Configuración OpenAI (legacy)"""
+        """Configuración de OpenAI (heredada)."""
         return {
             "api_key": self.OPENAI_API_KEY,
             "model": self.OPENAI_MODEL,
@@ -201,7 +254,7 @@ class Settings(BaseSettings):
         }
     
     def get_cohere_config(self) -> Dict[str, Any]:
-        """Configuración Cohere (principal)"""
+        """Configuración de Cohere (principal)."""
         return {
             "api_key": self.COHERE_API_KEY,
             "embed_model": self.COHERE_EMBED_MODEL,
@@ -227,6 +280,15 @@ class Settings(BaseSettings):
     def validate_configuration(self) -> dict:
         issues = []
         warnings = []
+        if self.RAG_ENGINE.lower() not in {"sat", "lightrag"}:
+            issues.append("RAG_ENGINE debe ser sat o lightrag")
+        if self.SAT_AS_OF:
+            try:
+                from datetime import date
+                if date.fromisoformat(self.SAT_AS_OF).isoformat() != self.SAT_AS_OF:
+                    raise ValueError()
+            except ValueError:
+                issues.append("SAT_AS_OF debe tener formato YYYY-MM-DD")
         
         if not self.COHERE_API_KEY:
             issues.append("COHERE_API_KEY no está configurada")
@@ -248,8 +310,8 @@ class Settings(BaseSettings):
                 issues.append("CORS methods/headers no pueden usar wildcard en producción")
             if self.RATE_LIMIT_ENABLED and self.RATE_LIMIT_STORAGE_URI == "memory://":
                 issues.append("RATE_LIMIT_STORAGE_URI debe ser compartido entre workers en producción")
-            if not self.DATABASE_PASSWORD and not os.getenv("DATABASE_URL"):
-                issues.append("DATABASE_PASSWORD o DATABASE_URL es obligatorio en producción")
+            if not self.SURREAL_URL or not self.SURREAL_PASSWORD:
+                issues.append("SURREAL_URL y SURREAL_PASSWORD son obligatorios en producción")
 
         if self.ANONYMOUS_SESSION_COOKIE_SAMESITE not in {"lax", "strict", "none"}:
             issues.append("ANONYMOUS_SESSION_COOKIE_SAMESITE debe ser lax, strict o none")

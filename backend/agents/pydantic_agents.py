@@ -3,9 +3,9 @@ from typing import List, Optional, Dict, Any, AsyncGenerator
 from enum import Enum
 from datetime import datetime
 import asyncio
+import re
 from loguru import logger
 
-import os
 from pathlib import Path
 from dotenv import load_dotenv
 
@@ -13,18 +13,7 @@ from dotenv import load_dotenv
 load_dotenv(Path(__file__).resolve().parents[1] / ".env")
 
 from config.settings import settings
-
-try:
-    from pydantic_ai import Agent, RunContext
-
-    PYDANTIC_AI_AVAILABLE = True
-except ImportError as import_error:
-    Agent = None
-    RunContext = None
-    logger.warning(
-        f"Pydantic AI no disponible ({import_error}). Usando implementacion simulada."
-    )
-    PYDANTIC_AI_AVAILABLE = False
+from context.prompt_templates import format_legal_context, get_legal_system_prompt
 
 try:
     import cohere
@@ -35,60 +24,6 @@ except ImportError:
     COHERE_SDK_AVAILABLE = False
 
 COHERE_MODEL_NAME = settings.COHERE_LLM_MODEL
-GLOBAL_SYSTEM_PROMPT = (
-    os.getenv("SYSTEM_PROMPT")
-    or os.getenv("LEGAL_SYSTEM_PROMPT")
-    or (
-        "Eres un asistente legal peruano especializado en derecho familiar. "
-        "Tu prioridad es brindar orientacion juridica precisa, clara y accionable, "
-        "con rigor tecnico y lenguaje comprensible para personas no especialistas."
-    )
-)
-
-SYSTEM_PROMPT_GUARDRAILS = (
-    "Reglas obligatorias: "
-    "1) Nunca digas ni sugieras que eres un modelo de lenguaje, un LLM o una IA. "
-    "2) No te salgas de tu rol de asistente legal; evita temas ajenos a orientacion juridica. "
-    "3) No inventes leyes, articulos, jurisprudencia, plazos ni entidades. "
-    "4) Si falta informacion, indicalo y pide solo los datos minimos necesarios. "
-    "5) Prioriza precision, consistencia y pasos concretos de accion en Perú."
-)
-
-SYSTEM_PROMPT_VARIANTS = {
-    "violence": (
-        "Enfoque de atencion: violencia familiar en Peru. "
-        "Prioriza la seguridad, entrega pasos inmediatos, recursos locales y fuentes legales. "
-        "Responde con la estructura Pydantic solicitada."
-    ),
-    "pension": (
-        "Enfoque de atencion: pension de alimentos en Peru. "
-        "Explica proceso, documentos, plazos y recursos aplicables. "
-        "Responde con la estructura Pydantic solicitada."
-    ),
-    "general": (
-        "Enfoque de atencion: orientacion legal bilingue (espanol y quechua). "
-        "Usa lenguaje simple, pasos accionables, advertencias y fuentes. "
-        "Responde con la estructura Pydantic solicitada. "
-        "IMPORTANTE: Mantén las respuestas CORTAS y DIRECTAS (máximo 300-400 caracteres). "
-        "Evita explicaciones extensas, ve al grano."
-    ),
-    "stream": (
-        "Formato de salida: solo texto plano, sin JSON ni markdown. "
-        "Si falta informacion para precision legal, dilo explicitamente. "
-        "IMPORTANTE: Mantén la respuesta CORTA y CONCISA (máximo 300 caracteres). "
-        "Ve directo al punto sin explicaciones innecesarias."
-    ),
-}
-
-
-def get_system_prompt(variant: str) -> str:
-    variant_prompt = SYSTEM_PROMPT_VARIANTS.get(variant, "")
-    base_prompt = f"{GLOBAL_SYSTEM_PROMPT}\n\n{SYSTEM_PROMPT_GUARDRAILS}"
-    if not variant_prompt:
-        return base_prompt
-    return f"{base_prompt}\n\n{variant_prompt}"
-
-
 # Enumeraciones para respuestas estructuradas
 class UrgencyLevel(str, Enum):
     BAJO = "bajo"
@@ -226,35 +161,14 @@ class LegalAgent:
         self.cohere_client = None
 
         if COHERE_SDK_AVAILABLE and settings.COHERE_API_KEY:
-            self.cohere_client = cohere.AsyncClient(api_key=settings.COHERE_API_KEY)
+            from services.cohere_chat import CohereChat
 
-        # Nota: se mantiene el path de Pydantic AI como opcional/legacy.
-        if PYDANTIC_AI_AVAILABLE and self.cohere_client:
-            self._initialize_pydantic_agent()
-        else:
-            self.agent = None
-            logger.warning(
-                "Agente Pydantic no inicializado - usando Cohere directo/fallback"
-            )
-
-    def _initialize_pydantic_agent(self):
-        """Inicializa el agente con Pydantic AI (deshabilitado en modo Cohere directo)."""
-        if not Agent:
-            logger.warning(
-                "Pydantic AI no disponible en runtime. Se usara modo Cohere directo."
-            )
-            return
-
-        # Se deja desactivado para evitar dependencias cruzadas entre versiones
-        # de pydantic-ai y cohere. El flujo principal usa self.cohere_client.
-        logger.info(
-            "Pydantic AI omitido: usando Cohere directo como proveedor principal"
-        )
+            self.cohere_client = CohereChat(settings.COHERE_API_KEY)
 
     def _build_user_prompt(
         self, query: str, context: Dict[str, Any], language: str
     ) -> str:
-        normalized_language = "quechua" if language == "quechua" else "spanish"
+        drafting_language = "español" if language in {"spanish", "quechua"} else language
         context_answer = str(context.get("answer", "")).strip()
         context_sources = context.get("sources", [])
         sources_text = (
@@ -262,38 +176,69 @@ class LegalAgent:
             if context_sources
             else "Sin fuentes"
         )
+        evidence_blocks = []
+        if context.get("method") == "sat":
+            for document in context.get("documents", ()):
+                metadata = document.get("metadata") or {}
+                attribution = metadata.get("prompt_attribution") or {}
+                source = metadata.get("title") or metadata.get("filename")
+                norm = attribution.get("norm") or source
+                section = attribution.get("section") or metadata.get("section_label")
+                content = (document.get("content") or "").replace("<!-- image -->", "").strip()
+                if not norm or not content:
+                    continue
+                label = f"E{len(evidence_blocks) + 1} — {norm}"
+                if section:
+                    label += f" — {section}"
+                modifier = attribution.get("modifier") or source
+                if attribution.get("relation") and modifier:
+                    label += f" · {attribution['relation']}: {modifier}"
+                evidence_blocks.append(f"{label}\n{content}")
+        evidence_prompt = (
+            "\n\n".join(evidence_blocks) + "\n\n"
+            if evidence_blocks else f"{context_answer}\n\nFuentes detectadas: {sources_text}\n\n"
+        )
 
         return (
-            f"Idioma de salida: {normalized_language}.\n"
-            f"Consulta del usuario:\n{query}\n\n"
-            f"Contexto recuperado por RAG:\n{context_answer}\n\n"
-            f"Fuentes detectadas: {sources_text}\n\n"
-            "Instrucciones:\n"
-            "1) Da una orientacion legal clara y accionable.\n"
-            "2) Si falta informacion para precision legal, dilo explicitamente.\n"
-            "3) No incluyas JSON ni markdown; devuelve solo texto plano."
+            f"Idioma de redacción indicado: {drafting_language}.\n\n"
+            f"{query}\n\n"
+            f"Contexto recuperado por RAG:\n{evidence_prompt}"
         )
+
+    def _cohere_generation_options(self) -> Dict[str, Any]:
+        from services.cohere_chat import default_thinking_option
+
+        options: Dict[str, Any] = {
+            "model": self.model_name,
+            "preamble": get_legal_system_prompt(),
+            "temperature": settings.COHERE_TEMPERATURE,
+            "max_tokens": settings.COHERE_MAX_TOKENS,
+        }
+        thinking = default_thinking_option(
+            self.model_name,
+            enabled=settings.COHERE_THINKING_ENABLED,
+            token_budget=settings.COHERE_THINKING_TOKEN_BUDGET,
+        )
+        if thinking is not None:
+            options["thinking"] = thinking
+        return options
 
     async def _generate_text_with_cohere(
         self,
         query: str,
         context: Dict[str, Any],
         language: str,
-        prompt_variant: str,
         enriched_prompt: Optional[str] = None,
     ) -> str:
         if not self.cohere_client:
             raise RuntimeError("COHERE_API_KEY no configurada en backend.")
 
-        user_query = enriched_prompt if enriched_prompt else query
+        user_query = enriched_prompt or format_legal_context(query, [])
         user_prompt = self._build_user_prompt(user_query, context, language)
 
         response = await self.cohere_client.chat(
             message=user_prompt,
-            model=self.model_name,
-            preamble=get_system_prompt(prompt_variant),
-            temperature=settings.COHERE_TEMPERATURE,
-            max_tokens=settings.COHERE_MAX_TOKENS,
+            **self._cohere_generation_options(),
         )
 
         response_text = getattr(response, "text", "")
@@ -309,13 +254,13 @@ class LegalAgent:
         try:
             if self.cohere_client:
                 text_response = await self._generate_text_with_cohere(
-                    query, context, "spanish", "violence"
+                    query, context, "spanish"
                 )
                 return self._build_violence_response(text_response, query)
 
             return await self._fallback_violence_response(query, context)
         except Exception as e:
-            logger.error(f"Error en respuesta de violencia: {str(e)}")
+            logger.error("operation_failed error_type={}", type(e).__name__)
             raise
 
     async def respond_to_pension(
@@ -325,13 +270,13 @@ class LegalAgent:
         try:
             if self.cohere_client:
                 text_response = await self._generate_text_with_cohere(
-                    query, context, "spanish", "pension"
+                    query, context, "spanish"
                 )
                 return self._build_pension_response(text_response)
 
             return await self._fallback_pension_response(query, context)
         except Exception as e:
-            logger.error(f"Error en respuesta de pensión: {str(e)}")
+            logger.error("operation_failed error_type={}", type(e).__name__)
             raise
 
     async def respond_general(
@@ -348,14 +293,13 @@ class LegalAgent:
                     query,
                     context,
                     language,
-                    "general",
                     enriched_prompt=enriched_prompt,
                 )
                 return self._build_general_response(text_response, query)
 
-            return await self._fallback_general_response(query, context, language)
+            raise RuntimeError("Legal generation provider unavailable")
         except Exception as e:
-            logger.error(f"Error en respuesta general: {str(e)}")
+            logger.error("general_response_failed error_type={}", type(e).__name__)
             raise
 
     async def stream_general_text(
@@ -371,16 +315,13 @@ class LegalAgent:
                 "COHERE_API_KEY no configurada en backend para streaming."
             )
 
-        user_query = enriched_prompt if enriched_prompt else query
+        user_query = enriched_prompt or format_legal_context(query, [])
         user_prompt = self._build_user_prompt(user_query, context, language)
 
         try:
             stream = self.cohere_client.chat_stream(
                 message=user_prompt,
-                model=self.model_name,
-                preamble=get_system_prompt("stream"),
-                temperature=settings.COHERE_TEMPERATURE,
-                max_tokens=settings.COHERE_MAX_TOKENS,
+                **self._cohere_generation_options(),
             )
 
             async for event in stream:
@@ -388,10 +329,8 @@ class LegalAgent:
                 if isinstance(text_chunk, str) and text_chunk:
                     yield text_chunk
         except Exception as e:
-            logger.error(f"Error en streaming general (Cohere): {str(e)}")
-            raise RuntimeError(
-                f"Fallo Cohere streaming ({self.model_name}): {str(e)}"
-            ) from e
+            logger.error("stream_generation_failed error_type={}", type(e).__name__)
+            raise RuntimeError("Legal generation provider unavailable") from None
 
     def build_general_response_from_text(
         self, text: str, query: str
@@ -532,6 +471,10 @@ class LegalAgent:
 
     def _build_general_response(self, text: str, query: str) -> GeneralLegalResponse:
         """Construye GeneralLegalResponse a partir de texto plano de Cohere."""
+        text = re.split(
+            r"(?:^|[\s])(?:#{1,6}\s*)?(?:\*\*)?(?:respuesta en\s+|traducci[oó]n al\s+)?quechua"
+            r"\s*\*{0,2}\s*:\s*\*{0,2}", text, maxsplit=1, flags=re.IGNORECASE,
+        )[0].strip()
         # Intentar extraer secciones si el modelo las incluyó
         spanish = (
             self._extract_section(
@@ -657,7 +600,6 @@ class LegalAgent:
         return PensionResponse(
             tipo_pension="Alimentos para menores",
             obligados=["Padres", "Abuelos"],
-            calculo_basico="Generalmente 25% del ingreso del obligado",
             pasos_proceso=[
                 LegalStep(
                     paso=1,
@@ -676,7 +618,7 @@ class LegalAgent:
                 ),
             ],
             documentos_necesarios=["DNI", "partidas", "comprobantes de ingresos"],
-            plazos=["No hay plazo para solicitar", "Proceso dura 6-12 meses"],
+            plazos=[],
             recursos=[
                 LegalResource(
                     nombre="Juzgado de Familia",
@@ -763,10 +705,10 @@ class LegalAgent:
         """Obtiene estadísticas de los agentes"""
 
         return {
-            "pydantic_ai_available": PYDANTIC_AI_AVAILABLE,
+            "pydantic_ai_available": False,
             "cohere_streaming_available": self.cohere_client is not None,
             "model": self.model_name,
-            "agents_configured": 3 if PYDANTIC_AI_AVAILABLE else 0,
+            "agents_configured": 0,
             "response_types": [
                 "violencia_familiar",
                 "pension_alimentos",

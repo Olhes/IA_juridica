@@ -37,9 +37,10 @@ export interface ApiResponse<T = any> {
   success: boolean;
   data?: T;
   error?: string;
+  status?: number;
 }
 
-class ApiService {
+export class ApiService {
   private baseUrl: string;
   private sessionBootstrap: Promise<void> | null = null;
 
@@ -50,7 +51,8 @@ class ApiService {
   private async request<T>(
     endpoint: string,
     options: RequestInit = {},
-    logErrors = true
+    logErrors = true,
+    expectedMissing = false
   ): Promise<ApiResponse<T>> {
     try {
       await this.initializeSession();
@@ -66,7 +68,11 @@ class ApiService {
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.detail || `HTTP ${response.status}`);
+        const errorMessage = errorData?.detail || errorData?.error || errorData?.message || `HTTP ${response.status}`;
+        if (expectedMissing && response.status === 404) {
+          return { success: false, status: 404, error: errorMessage };
+        }
+        throw new Error(errorMessage);
       }
 
       const data = await response.json();
@@ -111,7 +117,7 @@ class ApiService {
     total_messages: number;
     context_summary?: any;
   }>> {
-    return this.request(`/chat/conversations/${conversationId}`);
+    return this.request(`/chat/conversations/${conversationId}`, {}, true, true);
   }
 
   async listConversations(limit = 50, activeOnly = true): Promise<ApiResponse<{
@@ -161,7 +167,7 @@ class ApiService {
     return this.request(`/chat/conversations/${conversationId}/stats`);
   }
 
-  // ── Chat Message (nuevo endpoint) ─────────────────────────────────────
+  // ── Mensaje de chat (endpoint nuevo) ──────────────────────────────────
   async sendChatMessage(
     message: string,
     conversationId?: string,
@@ -195,7 +201,7 @@ class ApiService {
     });
   }
 
-  // ── Mensajes (legacy) ─────────────────────────────────────────────────
+  // ── Mensajes (heredado) ───────────────────────────────────────────────
   async createMessage(
     conversationId: string,
     content: string,
@@ -231,7 +237,7 @@ class ApiService {
     });
   }
 
-  // ── Health Check ───────────────────────────────────────────────────────────
+  // ── Comprobación de estado ──────────────────────────────────────────────────
   async healthCheck(): Promise<ApiResponse<any>> {
     return this.request('/health');
   }
@@ -240,7 +246,7 @@ class ApiService {
     status: string;
     components: {
       redis: string;
-      postgresql: string;
+      surrealdb: string;
       cache: string;
     };
     timestamp: string;
@@ -257,12 +263,49 @@ class ApiService {
     });
   }
 
-  // ── Legal Query (existente) ───────────────────────────────────────────────
+  // ── Consulta legal (existente) ─────────────────────────────────────────────
   async legalQuery(query: string, language: string): Promise<ApiResponse<any>> {
     return this.request('/legal-query', {
       method: 'POST',
       body: JSON.stringify({ query, language }),
     });
+  }
+
+  // ── Subir y consultar documento (nuevo) ─────────────────────────────────────
+  async queryDocument(
+    file: File,
+    query: string,
+    language: string = 'spanish'
+  ): Promise<ApiResponse<{
+    success: boolean;
+    query: string;
+    response: string;
+    language: string;
+    document_type: string;
+    original_filename: string;
+  }>> {
+    await this.initializeSession();
+
+    const formData = new FormData();
+    formData.append('file', file);
+    formData.append('query', query);
+    formData.append('language', language);
+
+    const url = `${this.baseUrl}/query-document`;
+    const response = await fetch(url, {
+      method: 'POST',
+      credentials: 'include',
+      body: formData,
+    });
+
+    if (!response.ok) {
+      const errorData = await response.json().catch(() => ({}));
+      const errorMessage = errorData?.detail || errorData?.error || `HTTP ${response.status}`;
+      throw new Error(errorMessage);
+    }
+
+    const data = await response.json();
+    return { success: true, data };
   }
 }
 

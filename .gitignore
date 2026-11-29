@@ -26,11 +26,19 @@ mcp.json
 requerimientos.md
 
 # testing
+.pytest_cache/
 /coverage
+/.coverage
+/.coverage.*
+/coverage.xml
+/.scannerwork/
+/.sonar/
+/.codegraph/
 
 # next.js
 /.next/
 /frontend/.next/
+/frontend/.next-sat/
 /out/
 
 # backend document artifacts (local-only)
@@ -38,13 +46,22 @@ requerimientos.md
 /backend/docs/processed/**
 /backend/docs/knowledge_graph/**
 /backend/docs/failed/**
+/backend/docs/source_evidence/**
+/backend/docs/sat_graph.sqlite3*
+!/backend/docs/sat_graph.sqlite3
+/backend/docs/voyage_cache.sqlite3*
+/backend/docs/sat_reviews/**
+!/backend/docs/sat_reviews/**/
+!/backend/docs/sat_reviews/**/*.pdf
 kv_store_llm_response_cache.json
 !/backend/docs/raw_pdfs/.gitkeep
 !/backend/docs/processed/.gitkeep
 !/backend/docs/knowledge_graph/.gitkeep
 !/backend/docs/failed/.gitkeep
-/temp/pdfs
-/backend/temp/pdfs/**
+/temp
+/logs/*-runtime*.log
+/logs/sonar-start*.log
+/backend/temp/**
 # production
 /build
 
@@ -68,3 +85,17 @@ next-env.d.ts
 # model caches
 .cache/
 models/
+# Pydantic request contracts are source code, not downloaded model weights.
+!/backend/models/
+!/backend/models/request_types.py
+
+# Cola de feedback local (puede contener texto autorizado por las personas)
+/backend/data/
+
+# Cassette de recuperación del harness real (~40 MB): se publica como artefacto de CI, no se versiona.
+/tests/backend/fixtures/gold/cassettes/retrieval.cassette.json
+
+# Datos locales del backend (feedback de usuarios): nunca se versionan.
+/data/
+.gentle-ai-default-agent.json
+opencode.json

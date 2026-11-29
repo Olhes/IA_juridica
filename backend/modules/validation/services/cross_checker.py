@@ -66,7 +66,7 @@ class RAGCrossChecker:
     Verifica que las afirmaciones del LLM tengan soporte en los documentos
     recuperados por el RAG, sin llamadas adicionales a la API de Cohere.
 
-    Args:
+    Argumentos:
         documents: El dict `rag_engine.documents` con estructura
                    {doc_id: {"content": str, "chunks": List[str], "metadata": dict}}
         grounded_threshold: Overlap global mínimo para `is_grounded = True`
@@ -91,11 +91,11 @@ class RAGCrossChecker:
         """
         Compara el texto del LLM contra el corpus RAG.
 
-        Args:
+        Argumentos:
             llm_answer: Texto plano generado por el agente LLM
             query:      Consulta original (para logging)
 
-        Returns:
+        Retorna:
             CrossCheckResult con breakdown detallado
         """
         if not llm_answer or not llm_answer.strip():
@@ -112,8 +112,8 @@ class RAGCrossChecker:
         if not corpus_tokens:
             logger.warning("Corpus RAG vacío – no se puede hacer cross-check")
             return CrossCheckResult(
-                is_grounded=True,   # Optimista cuando no hay corpus
-                overlap_score=1.0,
+                is_grounded=False,
+                overlap_score=0.0,
                 total_claims=0,
                 grounded_claims=0,
             )
@@ -122,10 +122,10 @@ class RAGCrossChecker:
         claims = self._extract_claims(llm_answer)
 
         if not claims:
-            # Sin afirmaciones extraíbles → asumir OK (respuesta muy corta)
+            # No evaluable: no atribuir respaldo sin una afirmación analizada.
             return CrossCheckResult(
-                is_grounded=True,
-                overlap_score=1.0,
+                is_grounded=False,
+                overlap_score=0.0,
                 total_claims=0,
                 grounded_claims=0,
                 checked_against=len(corpus_tokens),

@@ -1,30 +1,32 @@
-version: '3.8'
-
 services:
-  postgres:
-    image: postgres:15-alpine
-    container_name: ia_juridica_postgres
+  # Base de datos única: SurrealDB v4. El backend corre en el host (ver
+  # backend/.env.example), por eso el puerto se publica en loopback y no hay
+  # servicio `backend` aquí. Host 8010: el 8000 lo ocupa el backend FastAPI.
+  surreal:
+    image: surrealdb/surrealdb:v4.0.1
+    container_name: ia_juridica_surreal
     environment:
-      POSTGRES_DB: juridica_db
-      POSTGRES_USER: juridica_user
-      POSTGRES_PASSWORD: juridica_password
-      POSTGRES_HOST_AUTH_METHOD: trust
-      POSTGRES_INITDB_ARGS: "--auth-host=trust"
+      SURREAL_USER: ${SURREAL_USER:-root}
+      SURREAL_PASSWORD: ${SURREAL_PASSWORD:-root}
+    command: start --user ${SURREAL_USER:-root} --pass ${SURREAL_PASSWORD:-root} --bind 0.0.0.0:8000 --log info rocksdb:/data/surreal.db
     ports:
-      - "127.0.0.1:5433:5432"
+      - "127.0.0.1:8010:8000"
     volumes:
-      - postgres_data:/var/lib/postgresql/data
+      # Nombre explícito: el corpus SAT vive en `surreal_data` (rocksdb).
+      - surreal_data:/data
     networks:
       - ia_juridica_network
     restart: unless-stopped
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U juridica_user -d juridica_db"]
+      # La imagen v4 es distroless (sin /bin/sh ni curl): el healthcheck debe
+      # ejecutar el binario directamente.
+      test: ["CMD", "/surreal", "is-ready", "--endpoint", "http://127.0.0.1:8000", "--log", "none"]
       interval: 10s
       timeout: 5s
       retries: 5
 
   redis:
-    image: redis:7-alpine
+    image: redis:8.10.3-alpine
     container_name: ia_juridica_redis
     ports:
       - "127.0.0.1:6379:6379"
@@ -39,27 +41,12 @@ services:
       timeout: 3s
       retries: 5
 
-  qdrant:
-    image: qdrant/qdrant:v1.12.0
-    container_name: ia_juridica_qdrant
-    ports:
-      - "127.0.0.1:6333:6333"
-      - "127.0.0.1:6334:6334"
-    volumes:
-      - qdrant_data:/qdrant/storage
-    networks:
-      - ia_juridica_network
-    restart: unless-stopped
-    healthcheck:
-      test: ["CMD-SHELL", "curl -f http://localhost:6333/health || exit 1"]
-      interval: 30s
-      timeout: 10s
-      retries: 5
-
 volumes:
-  postgres_data:
+  surreal_data:
+    # Volumen externo: guarda el corpus SAT; scripts/dev-full.mjs lo asegura antes de arrancar.
+    name: surreal_data
+    external: true
   redis_data:
-  qdrant_data:
 
 networks:
   ia_juridica_network:

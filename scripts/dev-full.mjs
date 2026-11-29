@@ -1,10 +1,52 @@
 import { spawn } from "node:child_process";
+import { createServer } from "node:net";
 import { pathToFileURL } from "node:url";
 
-export const CORE_SERVICES = ["postgres", "redis"];
-export const BACKEND_HEALTH_URL = "http://localhost:8000/health";
+export const CORE_SERVICES = ["surreal", "redis"];
+export const SURREAL_VOLUME = "surreal_data";
+export const BACKEND_HEALTH_URL = "http://localhost:8000/ready";
 const READINESS_TIMEOUT_MS = 120_000;
 const READINESS_POLL_MS = 1_000;
+
+export function developmentProfile(args) {
+  // pnpm may forward the option separator literally; npm consumes it.
+  if (args[0] === "--") args = args.slice(1);
+  // SAT es el motor por defecto; --lightrag lo cambia para comparar contra el
+  // grafo probabilístico heredado. --sat se acepta por compatibilidad.
+  const lightrag = args.includes("--lightrag");
+  if (args.some((arg) => !["--sat", "--lightrag"].includes(arg)) ||
+      (lightrag && args.includes("--sat"))) {
+    throw new Error("Use dev:full [--lightrag] (SAT es el default).");
+  }
+  return {
+    RAG_ENGINE: lightrag ? "lightrag" : "sat",
+    DEV_BACKEND_PORT: "8000",
+    DEV_FRONTEND_PORT: "3000",
+  };
+}
+
+export function profileEnvironment(profile) {
+  const api = `http://localhost:${profile.DEV_BACKEND_PORT}`;
+  const frontend = `http://localhost:${profile.DEV_FRONTEND_PORT}`;
+  return {
+    ...profile,
+    PYTHONIOENCODING: "utf-8",
+    NEXT_PUBLIC_API_URL: api,
+    BACKEND_URL: api,
+    GOOGLE_REDIRECT_URI: `${api}/auth/google/callback`,
+    GOOGLE_FRONTEND_CALLBACK_URI: `${frontend}/auth/callback`,
+  };
+}
+
+function ensurePortFree(port, host) {
+  return new Promise((resolve, reject) => {
+    const server = createServer();
+    server.once("error", (error) => reject(new Error(
+      `Cannot start: ${host ?? "localhost"}:${port} (${error.code}). Stop the old instance of this profile first.`,
+    )));
+    server.listen({ port: Number(port), host }, () => server.close(resolve));
+  });
+}
 
 export function composeUpArgs() {
   return ["compose", "up", "-d", ...CORE_SERVICES];
@@ -59,6 +101,8 @@ function sleep(milliseconds) {
 }
 
 export async function waitForBackendHealth({
+  url = BACKEND_HEALTH_URL,
+  engine,
   fetchImpl = globalThis.fetch,
   sleepFn = sleep,
   timeoutMs = READINESS_TIMEOUT_MS,
@@ -69,11 +113,24 @@ export async function waitForBackendHealth({
 
   while (Date.now() < deadline) {
     try {
-      const response = await fetchImpl(BACKEND_HEALTH_URL);
+      const response = await fetchImpl(url);
       if (response.ok) {
-        return;
+        if (!engine) return;
+        // Un cuerpo vacío o no-JSON suele significar que otro servicio ocupa el
+        // puerto: Docker publicando SurrealDB en 8000 deja /ready sin cuerpo.
+        let payload = null;
+        try {
+          payload = await response.json();
+        } catch {
+          payload = null;
+        }
+        if (payload?.rag_engine === engine) return;
+        lastFailure = payload
+          ? `expected retrieval engine ${engine}, got ${payload.rag_engine ?? "none"}`
+          : `HTTP ${response.status} without a JSON body — another service may own ${url}`;
+      } else {
+        lastFailure = `HTTP ${response.status}`;
       }
-      lastFailure = `HTTP ${response.status}`;
     } catch (error) {
       lastFailure = error instanceof Error ? error.message : String(error);
     }
@@ -81,7 +138,7 @@ export async function waitForBackendHealth({
     await sleepFn(pollMs);
   }
 
-  throw new Error(`Timed out waiting for ${BACKEND_HEALTH_URL}: ${lastFailure}.`);
+  throw new Error(`Timed out waiting for ${url}: ${lastFailure}.`);
 }
 
 async function waitForInfrastructure() {
@@ -106,19 +163,41 @@ async function waitForInfrastructure() {
   throw new Error(`Timed out waiting for Docker infrastructure: ${details}.`);
 }
 
-async function startInfrastructure() {
-  console.log("Starting PostgreSQL and Redis...");
-  const result = await run("docker", composeUpArgs(), { stdio: "inherit" });
+export async function ensureSurrealVolume({ runProcess = run } = {}) {
+  const result = await runProcess("docker", ["volume", "create", SURREAL_VOLUME]);
   if (result.code !== 0) {
-    throw new Error("Docker Compose could not start PostgreSQL and Redis.");
+    throw new Error(`Could not ensure Docker volume ${SURREAL_VOLUME}: ${result.stderr.trim()}`);
   }
-
-  console.log("Waiting for PostgreSQL and Redis health checks...");
-  await waitForInfrastructure();
-  console.log("PostgreSQL and Redis are healthy. Starting backend...");
 }
 
-function startPnpmScript(script, {
+async function startInfrastructure(profile) {
+  console.log("Starting SurrealDB and Redis...");
+  await ensureSurrealVolume();
+  const result = await run("docker", composeUpArgs(), { stdio: "inherit" });
+  if (result.code !== 0) {
+    throw new Error("Docker Compose could not start SurrealDB and Redis.");
+  }
+
+  await waitForInfrastructure();
+  const corpus = await ensureSatCorpus(profile);
+  if (corpus !== "skipped") console.log(`Corpus SAT: ${corpus}.`);
+}
+
+export async function ensureSatCorpus({
+  RAG_ENGINE,
+  runProcess = run,
+} = {}) {
+  if (RAG_ENGINE !== "sat") return "skipped";
+  const result = await runProcess("uv", [
+    "run", "python", "-m", "scripts.bootstrap_sat_corpus",
+  ], { cwd: "backend" });
+  if (result.code !== 0) {
+    throw new Error(`No se pudo inicializar el corpus SAT en SurrealDB: ${result.stderr.trim()}`);
+  }
+  return result.stdout.trim();
+}
+
+function startPnpm(args, {
   platform = process.platform,
   nodePath = process.execPath,
   pnpmExecPath = process.env.npm_execpath,
@@ -128,10 +207,17 @@ function startPnpmScript(script, {
     if (!pnpmExecPath) {
       throw new Error("pnpm did not provide npm_execpath for the Windows development launcher.");
     }
-    return spawnProcess(nodePath, [pnpmExecPath, "run", script], { stdio: "inherit" });
+    // El entrypoint puede cambiar a standalone también en procesos anidados.
+    return /\.exe$/i.test(pnpmExecPath)
+      ? spawnProcess(pnpmExecPath, args, { stdio: "inherit" })
+      : spawnProcess(nodePath, [pnpmExecPath, ...args], { stdio: "inherit" });
   }
 
-  return spawnProcess("pnpm", ["run", script], { stdio: "inherit" });
+  return spawnProcess("pnpm", args, { stdio: "inherit" });
+}
+
+export function startPnpmScript(script, options = {}) {
+  return startPnpm(["run", script], options);
 }
 
 export async function startFrontendAfterBackend({
@@ -142,12 +228,7 @@ export async function startFrontendAfterBackend({
   return startFrontend();
 }
 
-export function startHostProcesses({
-  platform = process.platform,
-  nodePath = process.execPath,
-  pnpmExecPath = process.env.npm_execpath,
-  spawnProcess = spawn,
-} = {}) {
+export function startHostProcesses(options = {}) {
   const concurrentlyArgs = [
     "exec",
     "concurrently",
@@ -160,26 +241,19 @@ export function startHostProcesses({
     "node scripts/dev-full.mjs frontend-after-backend",
   ];
 
-  if (platform === "win32") {
-    if (!pnpmExecPath) {
-      throw new Error("pnpm did not provide npm_execpath for the Windows development launcher.");
-    }
-
-    // Run pnpm's JavaScript entrypoint directly so cmd.exe never parses the commands.
-    return spawnProcess(nodePath, [pnpmExecPath, ...concurrentlyArgs], { stdio: "inherit" });
-  }
-
-  return spawnProcess(
-    "pnpm",
-    concurrentlyArgs,
-    { stdio: "inherit" },
-  );
+  return startPnpm(concurrentlyArgs, options);
 }
 
 async function runFrontendGate() {
-  console.log(`Waiting for backend health at ${BACKEND_HEALTH_URL}...`);
-  const frontend = await startFrontendAfterBackend();
-  console.log("Backend is healthy. Starting frontend...");
+  const port = process.env.DEV_FRONTEND_PORT ?? "3000";
+  const backend = `http://localhost:${process.env.DEV_BACKEND_PORT ?? "8000"}`;
+  const url = `${backend}/ready`;
+  console.log(`Waiting for ${process.env.RAG_ENGINE} backend at ${url}...`);
+  const frontend = await startFrontendAfterBackend({
+    waitForHealth: () => waitForBackendHealth({ url, engine: process.env.RAG_ENGINE }),
+    startFrontend: () => startPnpm(["--dir", "frontend", "exec", "next", "dev", "--port", port, "--hostname", "localhost"]),
+  });
+  console.log(`Frontend http://localhost:${port} → ${backend} (${process.env.RAG_ENGINE})`);
 
   for (const signal of ["SIGINT", "SIGTERM"]) {
     process.once(signal, () => frontend.kill(signal));
@@ -192,7 +266,15 @@ async function runFrontendGate() {
 }
 
 async function main() {
-  await startInfrastructure();
+  const profile = developmentProfile(process.argv.slice(2));
+  Object.assign(process.env, profileEnvironment(profile));
+  if (profile.RAG_ENGINE === "lightrag") console.log("LightRAG — grafo probabilístico (comparación)");
+  else console.log("SAT-Graph — corpus normativo versionado");
+  await Promise.all([
+    ensurePortFree(profile.DEV_BACKEND_PORT, "127.0.0.1"),
+    ensurePortFree(profile.DEV_FRONTEND_PORT),
+  ]);
+  await startInfrastructure(profile);
 
   const hosts = startHostProcesses();
   for (const signal of ["SIGINT", "SIGTERM"]) {
