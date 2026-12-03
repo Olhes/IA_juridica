@@ -500,15 +500,25 @@ class SurrealSATGraphStore(SATGraphStore):
 
     def require_ready(self):
         with self._reader() as db:
-            if not db.execute(
+            result = db.connection.query(
                 "SELECT 1 FROM sat_nodes WHERE kind='DocumentaryRevision' LIMIT 1"
-            ).fetchone():
+            ).execute()
+            # SurrealDB devuelve [[{'1': 1}]] si hay resultados, o [] si no
+            import logging
+            logger = logging.getLogger("ia_juridica.sat")
+            logger.info(f"require_ready: result={result}, truthy={bool(result and result[0])}")
+            if not result or not result[0]:
+                logger.warning("require_ready: no DocumentaryRevision nodes found")
                 raise ValueError("El corpus SAT compartido no está cargado en SurrealDB")
 
     def is_ready(self) -> bool:
+        import logging
+        logger = logging.getLogger("ia_juridica.sat")
         try:
             self.require_ready()
-        except Exception:
+            logger.info("is_ready: corpus is ready")
+        except Exception as e:
+            logger.warning(f"is_ready: corpus not ready - {type(e).__name__}: {e}")
             return False
         return True
 
