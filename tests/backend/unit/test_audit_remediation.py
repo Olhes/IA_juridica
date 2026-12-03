@@ -77,7 +77,7 @@ async def test_translation_preserves_reference_only_segments_without_provider(tr
 @pytest.mark.asyncio
 async def test_long_translation_preserves_tail_structure_and_references(translator):
     original = (
-        "Texto legal largo. " * 550 + "\n\n1. Artículo 42 de Ley 1234 [2]\n"
+        "Texto legal largo. " * 550 + "\n\n1. Artículo 42 de Ley  1234 [2]\n"
         "2. Advertencia final https://example.invalid/norma\n\nMARCADOR_FINAL"
     )
     result = await translator.translate(original, "es", "qu")
