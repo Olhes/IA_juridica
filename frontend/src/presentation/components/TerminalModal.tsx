@@ -80,7 +80,7 @@ function AudioWave({ className = '' }: { className?: string }) {
 const terminalI18n = {
   spanish: {
     headerTitle: 'Asistente IA Jurídico',
-    headerSubtitle: 'Modelo neural de consulta de leyes y regulaciones · ',
+    headerSubtitle: 'Consultas sobre leyes y trámites legales en Perú · ',
     qualityLink: 'Ver calidad del sistema',
     preparingAudio: 'Preparando audio…',
     listeningResponse: 'Escuchando respuesta',
@@ -99,7 +99,7 @@ const terminalI18n = {
   },
   quechua: {
     headerTitle: 'IA Jurídico Yanapaq',
-    headerSubtitle: 'Leykunapita tapukuna modelo neural · ',
+    headerSubtitle: 'Leykunapita tapukuna yanapaq · ',
     qualityLink: 'Alli kayninta rikay',
     preparingAudio: 'Rimayta rurar…',
     listeningResponse: 'Uyariykan',

@@ -30,7 +30,7 @@ async def test_local_rerank_returns_chunk_shape(rag):
     assert result["sources"] == ["licencia-2024.md"]
 
 
-def test_light_rag_bm25_index_follows_text_changes_without_stale_metadata(rag):
+def test_lexical_bm25_index_follows_text_changes_without_stale_metadata(rag):
     rag.documents = {"rule": {"chunks": ["alimentos", "de la", "---"], "metadata": {"filename": "a.md"}}}
     hit, = rag._local_candidates("alimentos", 3)
     _, index, _ = rag._local_lexical_cache
@@ -65,22 +65,15 @@ async def test_empty_corpus_has_distinct_query_and_rerank_fallbacks(rag):
 
 
 @pytest.mark.asyncio
-async def test_failed_lightrag_insert_still_stores_local_document(rag, monkeypatch):
-    import modules.rag.services.lightrag_engine as module
-
-    monkeypatch.setattr(module, "LIGHTRAG_AVAILABLE", True)
-    rag.rag = SimpleNamespace(ainsert=AsyncMock(side_effect=RuntimeError("offline failure")))
-    rag._storages_initialized = True
-    rag.working_dir.mkdir()
+async def test_add_document_stores_local_document(rag):
     await rag.add_document("Regla local de licencia.", {"filename": "regla.md"}, "rule")
-    assert rag.rag.ainsert.await_count == 1
     assert rag.documents["rule"]["metadata"]["filename"] == "regla.md"
     assert "Regla local" in rag._documents_store_path.read_text(encoding="utf-8")
 
 
 @pytest.mark.asyncio
 async def test_failed_cohere_rerank_uses_local_scores(rag, monkeypatch):
-    import modules.rag.services.lightrag_engine as module
+    import retrieval.lexical_engine as module
 
     monkeypatch.setattr(module, "COHERE_AVAILABLE", True)
     rag.cohere_client = SimpleNamespace(rerank=AsyncMock(side_effect=RuntimeError("offline failure")))

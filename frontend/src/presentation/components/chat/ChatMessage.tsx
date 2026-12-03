@@ -168,7 +168,7 @@ function SourcesPanel({ apiResponse }: { apiResponse: LegalQueryApiResponse }) {
         {fuentes.map((f, i) => (
           // biome-ignore lint/suspicious/noArrayIndexKey: static list
           <span key={i} className="inline-flex items-center gap-1 text-xs bg-white dark:bg-gray-700 border border-slate-200 dark:border-gray-600 text-slate-700 dark:text-slate-300 px-2.5 py-1 rounded-full">
-            <FileText className="w-3 h-3" />{f.nombre}{f.numero ? ` — ${f.numero}` : ''}
+            <FileText className="w-3 h-3" />{f.nombre}{f.numero ? `, ${f.numero}` : ''}
           </span>
         ))}
         {apiResponse.sources.map((s) => (

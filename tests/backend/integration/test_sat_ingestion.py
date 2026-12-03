@@ -14,7 +14,6 @@ from tests.backend.fixtures.uploads import configured_client, upload
 
 def test_non_pdf_upload_stays_outside_sat_and_pdf_endpoint_rejects_it(monkeypatch, tmp_path):
     client, _ = configured_client(monkeypatch, tmp_path)
-    monkeypatch.setattr(settings, "SAT_INGESTION_LEGACY_RAG", False)
     processor = SimpleNamespace(process_document=AsyncMock(return_value="# Ficticio"))
     monkeypatch.setattr(main.app.state, "document_processor", processor, raising=False)
     header = {"X-API-Key": "test-admin-key-with-enough-entropy"}
@@ -29,7 +28,6 @@ def test_non_pdf_upload_stays_outside_sat_and_pdf_endpoint_rejects_it(monkeypatc
 
 def test_sat_upload_and_batch_share_commit_and_skip_legacy_llm(monkeypatch, tmp_path):
     client, processor = configured_client(monkeypatch, tmp_path)
-    monkeypatch.setattr(settings, "SAT_INGESTION_LEGACY_RAG", False)
     uploaded = upload(client).json()
     assert uploaded["sat_graph"]["write_state"] == "committed"
     assert uploaded["graph_write_state"] == "pending_review"
@@ -52,7 +50,7 @@ def test_sat_upload_and_batch_share_commit_and_skip_legacy_llm(monkeypatch, tmp_
     graph = SATGraphStore(tmp_path / "sat_graph.sqlite3").export()
     assert len(graph["documents"]) == 1
     assert graph["reviewed_version_count"] == 0
-    assert Settings.model_fields["SAT_INGESTION_LEGACY_RAG"].default is False
+    assert "SAT_INGESTION_LEGACY_RAG" not in Settings.model_fields
 
 
 def test_sat_upload_failure_keeps_published_evidence_for_recovery(
@@ -123,7 +121,6 @@ def test_sat_batch_storage_failure_never_acknowledges_success(monkeypatch, tmp_p
 
 def test_sat_upload_and_batch_preserve_same_docling_artifact(monkeypatch, tmp_path):
     client, _ = configured_client(monkeypatch, tmp_path)
-    monkeypatch.setattr(settings, "SAT_INGESTION_LEGACY_RAG", False)
     layout = {
         "texts": [{"text": "Ficticio", "prov": [{"page_no": 1, "charspan": [0, 8]}]}]
     }
@@ -164,7 +161,6 @@ def test_sat_structure_http_requires_admin_and_explicit_ambiguous_parse(
     monkeypatch, tmp_path
 ):
     client, _ = configured_client(monkeypatch, tmp_path)
-    monkeypatch.setattr(settings, "SAT_INGESTION_LEGACY_RAG", False)
     uploaded = upload(client).json()
     query = {"evidence_id": uploaded["evidence_id"]}
     header = {"X-API-Key": "test-admin-key-with-enough-entropy"}

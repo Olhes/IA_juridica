@@ -33,15 +33,11 @@ def legal_corpus():
 
 
 @pytest.fixture
-def rag(monkeypatch, tmp_path, legal_corpus):
-    from config.settings import settings
-    from modules.rag.services.lightrag_engine import LegalRAGEngine
+def rag(tmp_path, legal_corpus):
+    from retrieval.lexical_engine import LexicalRAGEngine
 
-    monkeypatch.setattr(settings, "LOAD_LOCAL_KG", False)
-    engine = LegalRAGEngine(working_dir=str(tmp_path / "kg"))
+    engine = LexicalRAGEngine(working_dir=str(tmp_path / "lexical"))
     engine.documents = legal_corpus
-    engine._ensure_initialized = lambda: None
-    engine.cohere_client = None
     return engine
 
 

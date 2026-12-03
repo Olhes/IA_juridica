@@ -153,62 +153,52 @@ async def lifespan(app_instance: FastAPI):
         PROCESSED_DIR.mkdir(parents=True, exist_ok=True)
         KNOWLEDGE_GRAPH_DIR.mkdir(parents=True, exist_ok=True)
 
-        sat_mode = settings.RAG_ENGINE.lower() == "sat"
         app_instance.state.rag_engine = None
-        if not sat_mode:
-            from modules.rag.services.lightrag_engine import LegalRAGEngine
-
-            app_instance.state.rag_engine = LegalRAGEngine(
-                working_dir=str(KNOWLEDGE_GRAPH_DIR)
-            )
-        if sat_mode:
-            store = await asyncio.to_thread(sat_graph_store)
-            if isinstance(store, SurrealSATGraphStore):
-                if not await asyncio.to_thread(store.is_ready):
-                    try:
-                        await asyncio.to_thread(store.ensure_schema)
-                    except Exception as error:
-                        logger.warning(
-                            "sat_schema_unavailable error_type=%s",
-                            type(error).__name__,
-                        )
-                    else:
-                        logger.warning(
-                            "sat_corpus_empty: publica el primer documento en /sat-graph/review"
-                        )
-            voyage_provider = None
-            voyage_key = settings.VOYAGE_API_KEY.get_secret_value().strip()
-            if settings.SAT_VOYAGE_ENABLED and voyage_key:
+        store = await asyncio.to_thread(sat_graph_store)
+        if isinstance(store, SurrealSATGraphStore):
+            if not await asyncio.to_thread(store.is_ready):
                 try:
-                    voyage_provider = await asyncio.to_thread(
-                        VoyageProvider,
-                        voyage_key,
-                        connect=connect_surreal_voyage,
-                        dimension=settings.VOYAGE_DIMENSION,
-                        daily_requests=settings.VOYAGE_DAILY_REQUESTS,
-                        daily_token_reservation=settings.VOYAGE_DAILY_TOKEN_RESERVATION,
-                        requests_per_minute=settings.VOYAGE_REQUESTS_PER_MINUTE,
-                        token_bound_per_minute=settings.VOYAGE_TOKEN_BOUND_PER_MINUTE,
-                        max_429_retries=0,
-                        max_wait_seconds=0,
-                    )
+                    await asyncio.to_thread(store.ensure_schema)
                 except Exception as error:
                     logger.warning(
-                        "sat_voyage_unavailable error_type=%s",
+                        "sat_schema_unavailable error_type=%s",
                         type(error).__name__,
                     )
-            app_instance.state.query_retriever = SATChatRetriever(
-                store,
-                settings.SAT_AS_OF,
-                provider=voyage_provider,
-                rerank_max_bytes=settings.VOYAGE_RERANK_MAX_BYTES,
-            )
-        else:
-            app_instance.state.query_retriever = app_instance.state.rag_engine
+                else:
+                    logger.warning(
+                        "sat_corpus_empty: publica el primer documento en /sat-graph/review"
+                    )
+        voyage_provider = None
+        voyage_key = settings.VOYAGE_API_KEY.get_secret_value().strip()
+        if settings.SAT_VOYAGE_ENABLED and voyage_key:
+            try:
+                voyage_provider = await asyncio.to_thread(
+                    VoyageProvider,
+                    voyage_key,
+                    connect=connect_surreal_voyage,
+                    dimension=settings.VOYAGE_DIMENSION,
+                    daily_requests=settings.VOYAGE_DAILY_REQUESTS,
+                    daily_token_reservation=settings.VOYAGE_DAILY_TOKEN_RESERVATION,
+                    requests_per_minute=settings.VOYAGE_REQUESTS_PER_MINUTE,
+                    token_bound_per_minute=settings.VOYAGE_TOKEN_BOUND_PER_MINUTE,
+                    max_429_retries=0,
+                    max_wait_seconds=0,
+                )
+            except Exception as error:
+                logger.warning(
+                    "sat_voyage_unavailable error_type=%s",
+                    type(error).__name__,
+                )
+        app_instance.state.query_retriever = SATChatRetriever(
+            store,
+            settings.SAT_AS_OF,
+            provider=voyage_provider,
+            rerank_max_bytes=settings.VOYAGE_RERANK_MAX_BYTES,
+        )
 
         app_instance.state.ingestion_pipeline = LegalIngestionPipeline(
-            rag_engine=app_instance.state.rag_engine,
-            legacy_rag_write=not sat_mode and settings.SAT_INGESTION_LEGACY_RAG,
+            rag_engine=None,
+            legacy_rag_write=False,
             sat_store_factory=sat_graph_store,
         )
         app_instance.state.legal_agent = LegalAgent()
@@ -235,27 +225,21 @@ async def lifespan(app_instance: FastAPI):
         )
         logger.info("Core components initialized")
 
-    if settings.RAG_ENGINE.lower() == "sat":
-        retriever = app_instance.state.query_retriever
-        app_instance.state.corpus_state = (
-            "ready" if await asyncio.to_thread(retriever.corpus_ready) else "degraded"
-        )
+    retriever = app_instance.state.query_retriever
+    app_instance.state.corpus_state = (
+        "ready" if await asyncio.to_thread(retriever.corpus_ready) else "degraded"
+    )
 
-        async def _warm_sat_cache():
-            if os.getenv("PYTEST_CURRENT_TEST") or app_instance.state.corpus_state != "ready":
-                return
-            try:
-                await asyncio.to_thread(retriever.warm_cache)
-                logger.info("SAT chat snapshot and BM25 index pre-warmed")
-            except Exception as error:
-                logger.warning("sat_warm_cache_failed error_type=%s", type(error).__name__)
+    async def _warm_sat_cache():
+        if os.getenv("PYTEST_CURRENT_TEST") or app_instance.state.corpus_state != "ready":
+            return
+        try:
+            await asyncio.to_thread(retriever.warm_cache)
+            logger.info("SAT chat snapshot and BM25 index pre-warmed")
+        except Exception as error:
+            logger.warning("sat_warm_cache_failed error_type=%s", type(error).__name__)
 
-        app_instance.state.corpus_task = asyncio.create_task(_warm_sat_cache())
-    else:
-        app_instance.state.corpus_state = "loading"
-        app_instance.state.corpus_task = asyncio.create_task(
-            load_heavy_components(app_instance.state.rag_engine, PROCESSED_DIR)
-        )
+    app_instance.state.corpus_task = asyncio.create_task(_warm_sat_cache())
     try:
         yield
     finally:
@@ -267,46 +251,12 @@ async def lifespan(app_instance: FastAPI):
         except asyncio.CancelledError:
             pass
         app_instance.state.corpus_state = "stopped"
-        finalizer = getattr(
-            getattr(app_instance.state.rag_engine, "rag", None),
-            "finalize_storages",
-            None,
-        )
-        if callable(finalizer):
-            try:
-                await finalizer()
-            except Exception as error:
-                _log_failure("rag_shutdown_failed", error)
         for resource in (chat_service.db, redis_adapter):
             try:
                 await resource.close()
             except Exception as error:
                 _log_failure("storage_shutdown_failed", error)
         await asyncio.to_thread(close_all_surreal)
-
-
-async def load_heavy_components(rag_engine, processed_dir):
-    """Load corpus once; retry bounded storage failures; never re-ingest on startup."""
-    for attempt in range(3):
-        try:
-            await asyncio.wait_for(rag_engine.initialize_storages(), timeout=60)
-            await asyncio.wait_for(
-                rag_engine.load_processed_documents(str(processed_dir)), timeout=120
-            )
-            if not rag_engine.documents:
-                app.state.corpus_state = "degraded"
-            elif settings.NEO4J_ENABLED and not rag_engine._storages_initialized:
-                app.state.corpus_state = "degraded"
-            else:
-                app.state.corpus_state = "ready"
-            return
-        except asyncio.CancelledError:
-            raise
-        except Exception as error:
-            _log_failure("corpus_load_failed", error)
-            if attempt < 2:
-                await asyncio.sleep(0.5 * (attempt + 1))
-    app.state.corpus_state = "failed"
 
 
 app = FastAPI(
@@ -421,21 +371,9 @@ async def health_check():
         "cohere": "ready" if settings.COHERE_API_KEY else "not_configured",
     }
 
-    try:
-        rag = getattr(app.state, "rag_engine", None)
-        if rag and rag._storages_initialized:
-            components["lightrag"] = "ready"
-        elif rag:
-            components["lightrag"] = "not_initialized"
-        else:
-            components["lightrag"] = "unavailable"
-    except Exception:
-        components["lightrag"] = "error"
-
-    if settings.RAG_ENGINE.lower() == "sat":
-        components["sat"] = (
-            "ready" if getattr(app.state, "query_retriever", None) else "unavailable"
-        )
+    components["sat"] = (
+        "ready" if getattr(app.state, "query_retriever", None) else "unavailable"
+    )
 
     try:
         agent = getattr(app.state, "legal_agent", None)
@@ -465,11 +403,10 @@ async def health_check():
     except Exception:
         components["surrealdb"] = "error"
 
-    primary_engine = "sat" if settings.RAG_ENGINE.lower() == "sat" else "lightrag"
     critical_ok = (
         all(
             components.get(name) in ("ready", "fallback")
-            for name in ("cohere", primary_engine, "pydantic_ai")
+            for name in ("cohere", "sat", "pydantic_ai")
         )
         and components.get("surrealdb") == "healthy"
         and components.get("corpus") == "ready"

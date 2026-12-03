@@ -20,16 +20,11 @@ async def get_knowledge_graph(
 
     engine = engine or settings.RAG_ENGINE.lower()
     try:
-        if engine == "sat":
-            graph_data = await asyncio.to_thread(
-                lambda: runtime.sat_graph_store().export()
-            )
-            return {"success": True, "graph": graph_data}
-        if engine != "lightrag":
+        if engine != "sat":
             raise HTTPException(422, "Unknown graph engine")
-        if runtime.app.state.rag_engine is None:
-            raise HTTPException(409, "LightRAG is disabled in SAT mode")
-        graph_data = await runtime.app.state.rag_engine.get_knowledge_graph()
+        graph_data = await asyncio.to_thread(
+            lambda: runtime.sat_graph_store().export()
+        )
         return {"success": True, "graph": graph_data}
     except HTTPException:
         raise

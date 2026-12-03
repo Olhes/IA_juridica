@@ -19,7 +19,7 @@ const published = {
   notices: ['Medición preliminar: los casos del gold son candidatos.', 'Las métricas no certifican verdad jurídica.'],
   suites: {
     legal_qa: { measured: false, reason: 'Aún no se ejecutó esta evaluación.' },
-    retrieval: { measured: true, n_cases: 37, note: 'Motor local sin LightRAG ni reranker de Cohere.',
+    retrieval: { measured: true, n_cases: 37, note: 'Motor léxico local (BM25S) sin reranker de Cohere.',
       systems: { lexical: { 'evidence_recall@5': { macro: 0.629, micro: 0.6, n: 31 }, mrr: { macro: 0.491, micro: 0.49, n: 31 } } } },
     translation: { measured: true, n_scored: 3, metrics: { ter: { macro: 1.7, micro: 1.7, n: 3 } } },
   },
@@ -43,7 +43,7 @@ test('la página pública muestra avisos, lo medido con sus valores y lo no medi
   expect(within(legal).getByText('Aún no se ejecutó esta evaluación.')).toBeVisible();
   const retrieval = screen.getByRole('region', { name: 'Recuperación de fuentes' });
   expect(within(retrieval).getByText('Medido')).toBeVisible();
-  expect(within(retrieval).getByText(/sin LightRAG/)).toBeVisible();
+  expect(within(retrieval).getByText(/BM25S/)).toBeVisible();
   expect(within(retrieval).getByRole('row', { name: /Evidencia correcta entre las 5 primeras fuentes/ })).toHaveTextContent(`${(62.9).toLocaleString('es-PE')} %`);
   expect(within(screen.getByRole('region', { name: 'Traducción al quechua' })).getByRole('row', { name: /Tasa de edición/ })).toHaveTextContent('menor es mejor');
 });

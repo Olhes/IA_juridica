@@ -157,82 +157,29 @@ async def query_document(
             str(temp_path), write_output=False
         )
         token_count = _count_tokens(markdown_content)
-        use_rag_fallback = (
-            settings.RAG_ENGINE.lower() != "sat"
-            and token_count > settings.MAX_UPLOAD_TOKENS
-            and settings.ENABLE_UPLOAD_RAG_FALLBACK
-        )
+        use_rag_fallback = False
 
         legal_agent = getattr(runtime.app.state, "legal_agent", None) or LegalAgent()
         if not legal_agent.cohere_client:
             raise HTTPException(500, "Cohere client not initialized")
 
-        system_prompt = _document_system_prompt(language, large_document=use_rag_fallback)
+        system_prompt = _document_system_prompt(language, large_document=False)
 
-        if use_rag_fallback:
-            temp_rag_dir = temp_dir / f"temp_rag_{runtime.uuid.uuid4().hex}"
-            temp_rag_dir.mkdir(parents=True, exist_ok=True)
-            try:
-                from modules.rag.services.lightrag_engine import LegalRAGEngine
-
-                temp_rag = LegalRAGEngine(working_dir=str(temp_rag_dir))
-                temp_rag._ensure_initialized()
-                await temp_rag.initialize_storages()
-                await temp_rag.add_document(
-                    content=markdown_content,
-                    metadata={"filename": original_name, "source": "temp_upload"},
-                    document_id="temp_doc",
-                )
-                rag_result = await temp_rag.query_with_rerank(
-                    query, top_k=5, rerank_candidates=20
-                )
-                retrieved_context = rag_result.get(
-                    "answer", "No se encontró información relevante"
-                )
-                user_message = (
-                    f"FRAGMENTOS RECUPERADOS DEL DOCUMENTO:\n{retrieved_context}\n\n"
-                    f"PREGUNTA:\n{query}\n\nResponde en {language}."
-                )
-                response = await legal_agent.cohere_client.chat(
-                    model="command-r-plus-08-2024",
-                    message=user_message,
-                    preamble=system_prompt,
-                    chat_history=[],
-                    temperature=0.3,
-                )
-            except Exception as error:
-                runtime._log_failure("temp_rag_failed", error, request)
-                truncated_content = markdown_content[:10000]
-                user_message = (
-                    f"DOCUMENTO (TRUNCADO):\n{truncated_content}\n\n"
-                    "[Nota: El documento es muy grande y se ha truncado. Esta respuesta puede no incluir toda la información.]\n\n"
-                    f"PREGUNTA:\n{query}\n\nResponde en {language}."
-                )
-                response = await legal_agent.cohere_client.chat(
-                    model="command-r-plus-08-2024",
-                    message=user_message,
-                    preamble=system_prompt,
-                    chat_history=[],
-                    temperature=0.3,
-                )
-            finally:
-                shutil.rmtree(temp_rag_dir, ignore_errors=True)
-        else:
-            user_message = (
-                f"DOCUMENTO:\n{markdown_content}\n\n"
-                f"PREGUNTA:\n{query}\n\nResponde en {language}."
+        user_message = (
+            f"DOCUMENTO:\n{markdown_content}\n\n"
+            f"PREGUNTA:\n{query}\n\nResponde en {language}."
+        )
+        try:
+            response = await legal_agent.cohere_client.chat(
+                model="command-r-plus-08-2024",
+                message=user_message,
+                preamble=system_prompt,
+                chat_history=[],
+                temperature=0.3,
             )
-            try:
-                response = await legal_agent.cohere_client.chat(
-                    model="command-r-plus-08-2024",
-                    message=user_message,
-                    preamble=system_prompt,
-                    chat_history=[],
-                    temperature=0.3,
-                )
-            except Exception as error:
-                runtime._log_failure("document_cohere_failed", error, request)
-                raise HTTPException(500, "Cohere API error")
+        except Exception as error:
+            runtime._log_failure("document_cohere_failed", error, request)
+            raise HTTPException(500, "Cohere API error")
 
         return {
             "success": True,
@@ -329,9 +276,7 @@ async def upload_document(
                 ),
             )
 
-        legacy_write = runtime.app.state.rag_engine is not None and (
-            file_ext != ".pdf" or settings.SAT_INGESTION_LEGACY_RAG
-        )
+        legacy_write = runtime.app.state.rag_engine is not None and file_ext != ".pdf"
         if legacy_write:
             await runtime.app.state.rag_engine.add_document(
                 processed_content,
