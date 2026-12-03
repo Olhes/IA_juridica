@@ -92,7 +92,7 @@ export const chatTranslations = {
       unknownRelevance: 'Relevancia no medida',
       citedCases: 'Casaciones citadas',
       pathLabel: 'Cómo se encontró',
-      origins: { lightrag: 'Grafo de conocimiento', lexical: 'Búsqueda léxica', sat: 'SAT-Graph' },
+      origins: { lexical: 'Búsqueda léxica', sat: 'SAT-Graph' },
       methods: {
         cohere_rerank: 'reordenada por el reranker semántico',
         fallback_keyword_rerank: 'reordenada por coincidencia de palabras (sin reranker)',
@@ -188,7 +188,7 @@ export const chatTranslations = {
       unknownRelevance: 'Mana tupushqatsu',
       citedCases: 'Casacionkuna shutichashqa',
       pathLabel: 'Imanawmi tarishqa',
-      origins: { lightrag: 'Yachay llika (grafo)', lexical: 'Shimi maskay', sat: 'SAT-Graph' },
+      origins: { lexical: 'Shimi maskay', sat: 'SAT-Graph' },
       methods: {
         cohere_rerank: 'reranker nishqawan kutichishqa',
         fallback_keyword_rerank: 'shimikuna tupachiywan kutichishqa (mana rerankerwan)',

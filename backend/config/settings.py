@@ -105,8 +105,7 @@ class Settings(BaseSettings):
     ENABLE_UPLOAD_RAG_FALLBACK: bool = os.getenv("ENABLE_UPLOAD_RAG_FALLBACK", "true").lower() == "true"
 
     # Configuración de RAG
-    # SAT es el motor por defecto: corpus normativo versionado y trazable.
-    # lightrag queda como alternativa experimental del grafo probabilístico.
+    # SAT es el único motor de recuperación: corpus normativo versionado y trazable.
     RAG_ENGINE: str = "sat"
     SAT_AS_OF: Optional[str] = None
     EMBEDDING_MODEL: str = "embed-multilingual-v3.0"
@@ -280,8 +279,8 @@ class Settings(BaseSettings):
     def validate_configuration(self) -> dict:
         issues = []
         warnings = []
-        if self.RAG_ENGINE.lower() not in {"sat", "lightrag"}:
-            issues.append("RAG_ENGINE debe ser sat o lightrag")
+        if self.RAG_ENGINE.lower() != "sat":
+            issues.append("RAG_ENGINE debe ser sat")
         if self.SAT_AS_OF:
             try:
                 from datetime import date

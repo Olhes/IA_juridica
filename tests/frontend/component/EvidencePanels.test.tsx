@@ -142,7 +142,7 @@ test('la terminal muestra tarjeta, chips y panel solo en respuestas finales del 
 });
 
 const jurisprudence = [
-  { source: 'Casación 2154-2018', relevance: 0.82, excerpt: 'Condicionar la visita al pago menoscaba al menor', origin: 'lightrag', jurisprudence: ['casacion:2154-2018'] },
+  { source: 'Casación 2154-2018', relevance: 0.82, excerpt: 'Condicionar la visita al pago menoscaba al menor', origin: 'sat', jurisprudence: ['casacion:2154-2018'] },
   { source: 'Guía de pensión', relevance: 0.4, excerpt: 'Sin jurisprudencia', origin: 'lexical', jurisprudence: [] },
 ];
 
@@ -157,7 +157,7 @@ test('jurisprudencia relacionada muestra relevancia y camino de recuperación so
   expect(screen.getByText('Casación 2154-2018', { selector: 'p.font-semibold' })).toBeVisible();
   expect(screen.getByText(/Casaciones citadas: Casación 2154-2018/)).toBeVisible();
   expect(screen.getByRole('meter', { name: 'Relevancia 82 %' })).toHaveAttribute('aria-valuenow', '82');
-  expect(screen.getByText(/Grafo de conocimiento, reordenada por el reranker semántico/)).toBeVisible();
+  expect(screen.getByText(/SAT-Graph, reordenada por el reranker semántico/)).toBeVisible();
   expect(screen.queryByText('Guía de pensión')).toBeNull();
 });
 

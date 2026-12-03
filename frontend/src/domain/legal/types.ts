@@ -106,8 +106,8 @@ export interface EvidenceItem {
   document?: string | null;
   relevance: number | null;
   excerpt: string;
-  /** Camino de recuperación: grafo de conocimiento (LightRAG) o búsqueda léxica local. */
-  origin?: 'lightrag' | 'lexical' | 'sat';
+  /** Camino de recuperación: SAT-Graph o búsqueda léxica local. */
+  origin?: 'lexical' | 'sat';
   /** Casaciones citadas en el fragmento; vacío si no es jurisprudencia. */
   jurisprudence?: string[];
   /** Etiqueta estructural del fragmento (p. ej. "Artículo 3"), si el corpus la conoce. */

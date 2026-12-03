@@ -11,15 +11,12 @@ const READINESS_POLL_MS = 1_000;
 export function developmentProfile(args) {
   // pnpm may forward the option separator literally; npm consumes it.
   if (args[0] === "--") args = args.slice(1);
-  // SAT es el motor por defecto; --lightrag lo cambia para comparar contra el
-  // grafo probabilístico heredado. --sat se acepta por compatibilidad.
-  const lightrag = args.includes("--lightrag");
-  if (args.some((arg) => !["--sat", "--lightrag"].includes(arg)) ||
-      (lightrag && args.includes("--sat"))) {
-    throw new Error("Use dev:full [--lightrag] (SAT es el default).");
+  // SAT es el único motor; --sat se acepta por compatibilidad.
+  if (args.some((arg) => arg !== "--sat")) {
+    throw new Error("Use dev:full [--sat] (SAT es el único motor).");
   }
   return {
-    RAG_ENGINE: lightrag ? "lightrag" : "sat",
+    RAG_ENGINE: "sat",
     DEV_BACKEND_PORT: "8000",
     DEV_FRONTEND_PORT: "3000",
   };
@@ -268,8 +265,7 @@ async function runFrontendGate() {
 async function main() {
   const profile = developmentProfile(process.argv.slice(2));
   Object.assign(process.env, profileEnvironment(profile));
-  if (profile.RAG_ENGINE === "lightrag") console.log("LightRAG — grafo probabilístico (comparación)");
-  else console.log("SAT-Graph — corpus normativo versionado");
+  console.log("SAT-Graph — corpus normativo versionado");
   await Promise.all([
     ensurePortFree(profile.DEV_BACKEND_PORT, "127.0.0.1"),
     ensurePortFree(profile.DEV_FRONTEND_PORT),
