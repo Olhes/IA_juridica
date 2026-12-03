@@ -23,6 +23,9 @@ PROTECTED_PATTERN = STRUCTURE_PATTERN + "|" + REFERENCE_PATTERN
 
 
 _PLACEHOLDER_RE = re.compile(r"ZXQREF\d+QXZ")
+_PLACEHOLDER_LOOSE_RE = re.compile(r"\bzxqref\s*(\d+)\s*qxz\b", flags=re.I)
+_LINE_PREFIX_RE = re.compile(r"^[ \t]*(?:(?:#{1,6}|[-*]|\d+[.)]|>+)[ \t]+)+")
+_REFERENCE_RE = re.compile(REFERENCE_PATTERN, flags=re.I)
 _MAX_SEGMENT_CHARS = 4000
 
 
@@ -35,6 +38,51 @@ def _protect_legal_tokens(text: str) -> tuple[str, list[str]]:
 
     prepared = re.sub(PROTECTED_PATTERN, protect, text, flags=re.I | re.M)
     return prepared, protected
+
+
+def _split_line(raw_line: str) -> tuple[str, str, str]:
+    """Split a line into (structural_prefix + leading_ws, core_text, trailing_ws + eol)."""
+    if raw_line.endswith("\r\n"):
+        eol = "\r\n"
+    elif raw_line.endswith("\n"):
+        eol = "\n"
+    else:
+        eol = ""
+    no_eol = raw_line[: len(raw_line) - len(eol)] if eol else raw_line
+    md_match = _LINE_PREFIX_RE.match(no_eol)
+    md_prefix = md_match.group(0) if md_match else ""
+    rest = no_eol[len(md_prefix) :]
+    if not rest.strip(" \t"):
+        return raw_line, "", ""
+    lead_len = len(rest) - len(rest.lstrip(" \t"))
+    trail_len = len(rest) - len(rest.rstrip(" \t"))
+    prefix = md_prefix + rest[:lead_len]
+    suffix = (rest[len(rest) - trail_len :] if trail_len else "") + eol
+    core = rest[lead_len : len(rest) - trail_len if trail_len else len(rest)]
+    return prefix, core, suffix
+
+
+def _protect_references(core: str, protected: list[str]) -> str:
+    def protect(match: re.Match) -> str:
+        protected.append(match.group())
+        return f"ZXQREF{len(protected) - 1}QXZ"
+
+    return _REFERENCE_RE.sub(protect, core)
+
+
+def _validate_segment_output(body: str, raw_output: str) -> str:
+    output = _PLACEHOLDER_LOOSE_RE.sub(
+        lambda m: f"ZXQREF{m.group(1)}QXZ",
+        raw_output,
+    ).strip()
+    if not output:
+        raise ValueError("Incomplete translation segment")
+    if len(output) < len(body) * 0.2:
+        raise ValueError("Suspicious translation coverage")
+    for token in _PLACEHOLDER_RE.findall(body):
+        if output.count(token) != body.count(token):
+            raise ValueError("Lost legal reference")
+    return output
 
 
 def _iter_protected_segments(part: str, max_chars: int = _MAX_SEGMENT_CHARS):
@@ -59,8 +107,10 @@ def _has_translatable_text(body: str) -> bool:
 
 
 def _restore_legal_tokens(output: str, prepared: str, protected: list[str]) -> str:
-    if _PLACEHOLDER_RE.findall(output) != _PLACEHOLDER_RE.findall(prepared):
-        raise ValueError("Legal structure or reference order changed")
+    # Quechua (SOV) can reorder clauses and references relative to Spanish (SVO);
+    # enforce exact token multiset rather than strict left-to-right order.
+    if sorted(_PLACEHOLDER_RE.findall(output)) != sorted(_PLACEHOLDER_RE.findall(prepared)):
+        raise ValueError("Legal structure or reference coverage changed")
     for idx, reference in enumerate(protected):
         token = f"ZXQREF{idx}QXZ"
         if output.count(token) != 1:
@@ -122,37 +172,92 @@ class TranslationService:
         key = (source_lang, target_lang, hashlib.sha256(text.encode()).hexdigest())
         if key in self.translation_cache:
             return dict(self.translation_cache[key])
-        prepared, protected = _protect_legal_tokens(text)
-        parts = re.split(r"(\n[ \t]*\n+)", prepared)
-        translated_parts: list[str] = []
+        protected: list[str] = []
+        entries: list[list[Any]] = []
+        for raw_line in text.splitlines(keepends=True):
+            prefix, core, suffix = _split_line(raw_line)
+            if not core:
+                entries.append([prefix, "", suffix, False])
+                continue
+            prepared_core = _protect_references(core, protected)
+            translatable = _has_translatable_text(prepared_core)
+            entries.append([prefix, prepared_core, suffix, translatable])
+        prepared = "".join(p + c + s for p, c, s, _ in entries)
         segment_count = 0
-        try:
-            for part in parts:
-                if not part.strip():
-                    translated_parts.append(part)
-                    continue
-                for segment in _iter_protected_segments(part):
-                    body = segment.strip()
-                    if not body or not _has_translatable_text(body):
-                        translated_parts.append(segment)
-                        continue
-                    prefix = segment[: len(segment) - len(segment.lstrip())]
-                    suffix = segment[len(segment.rstrip()) :]
-                    result = await self._translate_with_google(
-                        body, source_lang, target_lang
-                    )
-                    output = result.get("translated_text", "")
-                    if not result.get("success") or not output.strip():
-                        raise ValueError("Incomplete translation segment")
-                    if len(output.strip()) < len(body) * 0.2:
-                        raise ValueError("Suspicious translation coverage")
-                    for token in _PLACEHOLDER_RE.findall(body):
-                        if output.count(token) != body.count(token):
-                            raise ValueError("Lost legal reference")
-                    translated_parts.append(prefix + output.strip() + suffix)
-                    segment_count += 1
 
-            output = _restore_legal_tokens("".join(translated_parts), prepared, protected)
+        async def translate_single(body: str) -> str:
+            nonlocal segment_count
+            res = await self._translate_with_google(body, source_lang, target_lang)
+            if not res.get("success"):
+                raise ValueError("Incomplete translation segment")
+            validated = _validate_segment_output(body, res.get("translated_text", ""))
+            segment_count += 1
+            return validated
+
+        async def flush_batch(batch_indices: list[int]) -> None:
+            nonlocal segment_count
+            if not batch_indices:
+                return
+            if len(batch_indices) == 1:
+                idx = batch_indices[0]
+                entries[idx][1] = await translate_single(entries[idx][1])
+                return
+            batch_text = "\n".join(entries[idx][1] for idx in batch_indices)
+            res = await self._translate_with_google(batch_text, source_lang, target_lang)
+            if res.get("success"):
+                raw_out = res.get("translated_text", "").strip("\r\n").replace("\r\n", "\n")
+                out_lines = raw_out.split("\n")
+                if len(out_lines) == len(batch_indices):
+                    try:
+                        validated_lines = [
+                            _validate_segment_output(entries[idx][1], out_line)
+                            for idx, out_line in zip(batch_indices, out_lines)
+                        ]
+                        for idx, validated_line in zip(batch_indices, validated_lines):
+                            entries[idx][1] = validated_line
+                        segment_count += 1
+                        return
+                    except ValueError:
+                        pass
+            for idx in batch_indices:
+                entries[idx][1] = await translate_single(entries[idx][1])
+
+        try:
+            batch_indices: list[int] = []
+            batch_chars = 0
+            for idx, entry in enumerate(entries):
+                if not entry[3]:
+                    continue
+                prepared_core = entry[1]
+                if len(prepared_core) > _MAX_SEGMENT_CHARS:
+                    await flush_batch(batch_indices)
+                    batch_indices = []
+                    batch_chars = 0
+                    translated_segments: list[str] = []
+                    for segment in _iter_protected_segments(prepared_core):
+                        body = segment.strip()
+                        if not body or not _has_translatable_text(body):
+                            translated_segments.append(segment)
+                            continue
+                        seg_prefix = segment[: len(segment) - len(segment.lstrip())]
+                        seg_suffix = segment[len(segment.rstrip()) :]
+                        translated_segments.append(
+                            seg_prefix + await translate_single(body) + seg_suffix
+                        )
+                    entry[1] = "".join(translated_segments)
+                    continue
+                added = len(prepared_core) + (1 if batch_indices else 0)
+                if batch_indices and batch_chars + added > _MAX_SEGMENT_CHARS:
+                    await flush_batch(batch_indices)
+                    batch_indices = []
+                    batch_chars = 0
+                    added = len(prepared_core)
+                batch_indices.append(idx)
+                batch_chars += added
+            await flush_batch(batch_indices)
+
+            joined = "".join(p + c + s for p, c, s, _ in entries)
+            output = _restore_legal_tokens(joined, prepared, protected)
             result = {
                 "success": True,
                 "complete": True,

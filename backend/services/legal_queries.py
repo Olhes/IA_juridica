@@ -85,6 +85,16 @@ def _evidence_summary(documents):
                 "section": section.get("title") or metadata.get("section_label"),
                 "version_id": metadata.get("version_id"),
                 "source_url": metadata.get("source_url"),
+                **(
+                    {"epistemic": metadata["epistemic"]}
+                    if metadata.get("epistemic") is not None
+                    else {}
+                ),
+                **(
+                    {"retrieval_scores": metadata["retrieval_scores"]}
+                    if metadata.get("retrieval_scores") is not None
+                    else {}
+                ),
             }
         )
     return summary
@@ -187,9 +197,47 @@ async def _run_retrieval(state, processed_query: str, prior_questions: list[str]
     return rag_result
 
 
+def _epistemic_prompt_notes(epistemic):
+    if not isinstance(epistemic, dict):
+        return []
+    notes = []
+    consistency = epistemic.get("consistency")
+    status = epistemic.get("status")
+    if consistency == "conflict":
+        conflicts = epistemic.get("conflicts") or []
+        labels = [
+            c.get("label") or c.get("work_id") or c.get("component")
+            for c in conflicts
+            if isinstance(c, dict)
+        ]
+        target = f" ({', '.join(lbl for lbl in labels if lbl)})" if any(labels) else ""
+        notes.append(
+            f"Advertencia epistémica (conflicto){target}: existen versiones solapadas y "
+            "divergentes para el mismo componente. Señala explícitamente esta divergencia "
+            "y no presentes una sola versión como definitiva."
+        )
+    if status == "hypothesis":
+        notes.append(
+            "Advertencia epistémica (hipótesis): al menos una fuente recuperada es una "
+            "cita histórica, texto sustituido, nota editorial o evidencia sin verificación "
+            "de vigencia actual. Aclara esa limitación y no la presentes como norma vigente."
+        )
+    elif consistency == "incomplete":
+        notes.append(
+            "Advertencia epistémica (vigencia parcial): los metadatos temporales del "
+            "conjunto recuperado están incompletos. No afirmes vigencia actual más allá "
+            "de lo que conste expresamente en las fuentes citadas."
+        )
+    return notes
+
+
 def _apply_sat_prompt_guides(enriched_prompt, rag_result, documents, reference):
     if reference and documents:
         enriched_prompt = f"{enriched_prompt or ''}\n\nReferencia exacta recuperada: {reference['citation']}"
+    if documents and rag_result.get("method") == "sat":
+        notes = _epistemic_prompt_notes(rag_result.get("sat_epistemic"))
+        if notes:
+            enriched_prompt = f"{enriched_prompt or ''}\n\n" + "\n".join(notes)
     verbatim = rag_result.get("verbatim_answer") if documents and reference else None
     if verbatim:
         guide = verbatim.replace("<!-- image -->", "")
@@ -214,11 +262,25 @@ async def _generate_answer(
 ):
     if not documents:
         # Lack of evidence is an explicit abstention, not invented advice.
+        epistemic = (
+            rag_result.get("sat_epistemic")
+            if rag_result.get("method") == "sat"
+            else None
+        )
+        conflict_msg = None
+        if isinstance(epistemic, dict) and epistemic.get("consistency") == "conflict":
+            epistemic_warnings = epistemic.get("warnings") or []
+            conflict_msg = (
+                epistemic_warnings[0]
+                if epistemic_warnings
+                else "Se detectaron versiones solapadas y divergentes en el corpus; el sistema se abstiene."
+            )
         return {
             "respuesta_espanol": (
                 rag_result["sat_warning"]
-                if reference
-                else "No hay evidencia suficiente en el corpus para responder esta consulta. "
+                if reference and rag_result.get("sat_warning")
+                else conflict_msg
+                or "No hay evidencia suficiente en el corpus para responder esta consulta. "
                 "Solicita revisión profesional o incorpora una fuente verificable."
             ),
             "fuentes_legales": [],
@@ -362,10 +424,22 @@ async def answer_query(
     if not response_text(final).strip():
         raise PipelineError(502, "Legal response unavailable", "GENERATION_UNAVAILABLE")
 
-    cacheable = bool(documents and validated.is_reliable)
+    sat_epistemic = (
+        rag_result.get("sat_epistemic") if rag_result.get("method") == "sat" else None
+    )
+    epistemic_conflict = bool(
+        isinstance(sat_epistemic, dict) and sat_epistemic.get("consistency") == "conflict"
+    )
+    cacheable = bool(documents and validated.is_reliable and not epistemic_conflict)
     validation = _public_validation(validated.validation_report.model_dump())
-    if rag_result.get("method") == "sat" and rag_result.get("sat_warning"):
-        validation.setdefault("warnings", []).append(rag_result["sat_warning"])
+    if rag_result.get("method") == "sat":
+        warnings = validation.setdefault("warnings", [])
+        if rag_result.get("sat_warning") and rag_result["sat_warning"] not in warnings:
+            warnings.append(rag_result["sat_warning"])
+        if isinstance(sat_epistemic, dict):
+            for epistemic_warning in sat_epistemic.get("warnings") or ():
+                if epistemic_warning and epistemic_warning not in warnings:
+                    warnings.append(epistemic_warning)
 
     final, translation = await _translate_answer_out(final, language, timer)
     optimizer.track(enriched_prompt or query, response_text(final, language))
@@ -383,6 +457,7 @@ async def answer_query(
                     "sat_warning": rag_result.get("sat_warning"),
                     "sat_as_of": rag_result.get("sat_as_of"),
                     "sat_reference": reference,
+                    "sat_epistemic": sat_epistemic,
                 }
                 if rag_result.get("method") == "sat"
                 else {}
