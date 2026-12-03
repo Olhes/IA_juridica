@@ -43,3 +43,44 @@ test('autoplay quechua envía Markdown íntegro para normalizarlo en el backend'
     messages={[{ id: 'q1', content, isUser: false }]} />);
   expect(voice.speakQuechua).toHaveBeenCalledExactlyOnceWith(content);
 });
+
+test('terminal en modo quechua muestra bienvenida e interfaz en quechua ancashino', () => {
+  render(<TerminalModal isOpen language="quechua" onSend={vi.fn()} onClose={vi.fn()} messages={[]} />);
+  expect(screen.queryByText('¿En qué puedo ayudarte hoy?')).not.toBeInTheDocument();
+  expect(screen.queryByText(/Puedes realizar preguntas sobre pensiones de alimentos/i)).not.toBeInTheDocument();
+  expect(screen.getByRole('heading', { level: 3 })).toHaveTextContent(/yanapashayki/i);
+  expect(screen.getByText(/tapukuyta atinki/i)).toBeVisible();
+  expect(screen.getByPlaceholderText(/kaychaw/i)).toBeVisible();
+});
+
+test('no reproduce ni envía audio en quechua cuando está cerrado o al volver a abrir la ventana', () => {
+  voice.speakQuechua.mockClear();
+  voice.stop.mockClear();
+  const msg = { id: 'q2', content: 'Kutichiy quechuapi', isUser: false };
+  const { rerender } = render(
+    <TerminalModal isOpen={false} language="quechua" onSend={vi.fn()} onClose={vi.fn()} messages={[msg]} />
+  );
+  expect(voice.speakQuechua).not.toHaveBeenCalled();
+
+  rerender(<TerminalModal isOpen language="quechua" onSend={vi.fn()} onClose={vi.fn()} messages={[]} />);
+  rerender(<TerminalModal isOpen={false} language="quechua" onSend={vi.fn()} onClose={vi.fn()} messages={[msg]} />);
+  expect(voice.stop).toHaveBeenCalled();
+
+  rerender(<TerminalModal isOpen language="quechua" onSend={vi.fn()} onClose={vi.fn()} messages={[msg]} />);
+  expect(voice.speakQuechua).not.toHaveBeenCalled();
+});
+
+test('cada respuesta del asistente permite volver a escuchar su audio', async () => {
+  voice.speakQuechua.mockClear();
+  voice.speakSpanish.mockClear();
+  const user = userEvent.setup();
+  const msg1 = { id: 'm1', content: 'Ñawpaq kutichiy', isUser: false };
+  const msg2 = { id: 'm2', content: 'Qhipa kutichiy', isUser: false };
+  render(<TerminalModal isOpen language="quechua" onSend={vi.fn()} onClose={vi.fn()} messages={[msg1, msg2]} />);
+  voice.speakQuechua.mockClear();
+
+  const buttons = screen.getAllByRole('button', { name: 'Uyariy' });
+  expect(buttons).toHaveLength(2);
+  await user.click(buttons[0]);
+  expect(voice.speakQuechua).toHaveBeenCalledExactlyOnceWith('Ñawpaq kutichiy');
+});

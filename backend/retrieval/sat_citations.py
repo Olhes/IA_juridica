@@ -2,6 +2,12 @@
 import re
 from string import ascii_lowercase
 
+from retrieval.epistemic import (
+    RetrievalScores,
+    annotate_hits,
+    detect_snapshot_conflicts,
+    summarize_epistemic,
+)
 from retrieval.sat import fingerprint, terms
 from utils.text_match import fold
 
@@ -144,12 +150,20 @@ def resolve_reference(retriever, plan, parsed, *, heading_list=False):
     inciso = next(iter(incisos), None)
     numeral = next(iter(numerals), None)
     resource_id = next(iter(resources))
+    as_of_val = getattr(plan, "as_of", None)
+    snapshot_conflicts = detect_snapshot_conflicts(retriever.nodes, retriever.outgoing, plan)
+    empty_epistemic = summarize_epistemic(
+        (),
+        as_of=as_of_val,
+        extra_conflicts=snapshot_conflicts,
+    ).model_dump()
     result = {
         "engine": "sat", "state": "abstain", "reason": "unresolved_reference",
         "candidate_count": 0, "eligible_chunks": 0, "hits": [],
         "warning": "La referencia exacta no se pudo resolver de forma inequívoca en el corpus SAT.",
         "reference": {"resource_id": resource_id, "article": number,
                       "inciso": inciso, "numeral": numeral, "status": "unresolved"},
+        "epistemic": empty_epistemic,
     }
     if ambiguous:
         return result
@@ -227,9 +241,17 @@ def resolve_reference(retriever, plan, parsed, *, heading_list=False):
             "id": "tu-ref:" + fingerprint([version["id"], text["id"]]),
             "content": text["text"], "score": 1.0, "work_id": work["id"],
             "version_id": version["id"], "resource_id": resource_id,
+            "component": work.get("component"),
+            "kind": work.get("kind"),
             "resource_label": retriever.nodes[resource_id].get("title", resource_id),
-            "source_url": text["source_url"], "provenance_state": version["provenance_state"],
-            "snapshot_as_of": version.get("snapshot_as_of"), "citation": citation,
+            "source_url": text["source_url"], "provenance_state": version.get("provenance_state"),
+            "valid_from": version.get("valid_from"),
+            "valid_to": version.get("valid_to"),
+            "checked_through": version.get("checked_through"),
+            "snapshot_as_of": version.get("snapshot_as_of"),
+            "historical_quotation": bool(version.get("historical_quotation")),
+            "text_review_state": version.get("text_review_state"),
+            "citation": citation,
             "label": work["label"],
             "article_label": f"Artículo {article}",
             "amending_heading": parents[0]["work"]["label"] if len(parents) == 1 else None,
@@ -283,8 +305,15 @@ def resolve_reference(retriever, plan, parsed, *, heading_list=False):
         "title": citation, "path": path, "version_id": hits[0]["version_id"],
         "source_url": hits[0]["source_url"],
     }
+    hits, epistemic_summary = annotate_hits(
+        hits,
+        scores_by_id={h["id"]: RetrievalScores() for h in hits},
+        as_of=as_of_val,
+        extra_conflicts=snapshot_conflicts,
+    )
     return {**result, "state": "retrieved", "reason": None,
             "warning": "La publicación contiene texto sustituido; no es la redacción actual." if historical else None,
             "eligible_chunks": len(eligible), "candidate_count": len(hits), "hits": hits,
             "reference": {**result["reference"], "status": "exact", "citation": citation, "numeral": numeral},
-            "verbatim_answer": enumeration}
+            "verbatim_answer": enumeration,
+            "epistemic": epistemic_summary.model_dump()}

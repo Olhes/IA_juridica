@@ -23,6 +23,11 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from retrieval.epistemic import (
+    RetrievalScores,
+    annotate_hits,
+    detect_snapshot_conflicts,
+)
 from retrieval.lexical import BM25Index as _BM25Index, legal_terms, terms
 from utils.vectors import cosine_scores
 
@@ -323,6 +328,8 @@ class SATRetriever:
                         "snapshot_as_of": version.get("snapshot_as_of"),
                         "amending_source": version.get("amending_source"),
                         "text_review_state": version.get("text_review_state"),
+                        "historical_quotation": bool(version.get("historical_quotation")),
+                        "kind": work.get("kind"),
                     }
                 )
         if getattr(plan, "include_documentary", False):
@@ -448,6 +455,8 @@ class SATRetriever:
         api = {"requests": 0, "tokens": 0, "cache_hits": 0}
         api_stages = {stage: dict(api) for stage in ("dense", "rerank")}
         dense_status = rerank_status = "not_run"
+        dense_scores: dict[str, float] = {}
+        rerank_scores: dict[str, float] = {}
         if (
             provider is not None
             and stages.dense
@@ -488,6 +497,7 @@ class SATRetriever:
                 ]
                 ids, rows = zip(*aligned, strict=True)
                 dense = dict(zip(ids, cosine_scores(rows, query_vectors[0][0]), strict=True))
+                dense_scores = dense
                 rankings.append(ranked(dense))
                 weights.append(1.0)
                 dense_status = "executed"
@@ -585,6 +595,9 @@ class SATRetriever:
                     [by_id[i]["content"] for i in rerank_ids],
                     top_k=len(rerank_ids),
                 )
+                rerank_scores = {
+                    rerank_ids[index]: float(score) for index, score in reordered
+                }
                 ordered = [rerank_ids[index] for index, _ in reordered] + skipped_rerank
                 rerank_status = "executed"
                 for key in api:
@@ -612,13 +625,33 @@ class SATRetriever:
             used += size
             if len(hits) == plan.top_k:
                 break
+        as_of_val = getattr(plan, "as_of", None)
+        scores_by_id = {
+            hit["id"]: RetrievalScores(
+                rrf=float(scores[hit["id"]]),
+                cosine=(
+                    float(dense_scores[hit["id"]])
+                    if hit["id"] in dense_scores
+                    else None
+                ),
+                rerank=rerank_scores.get(hit["id"]),
+            )
+            for hit in hits
+        }
+        snapshot_conflicts = detect_snapshot_conflicts(self.nodes, self.outgoing, plan)
+        hits, epistemic_summary = annotate_hits(
+            hits,
+            scores_by_id=scores_by_id,
+            as_of=as_of_val,
+            extra_conflicts=snapshot_conflicts,
+        )
         return {
             "state": "retrieved" if hits else "abstain",
             "engine": "sat",
             "reason": None if hits else "no_eligible_relevant_evidence_within_budget",
             "revision": self.revision,
             "strategy": plan.strategy,
-            "as_of": str(plan.as_of) if plan.as_of else None,
+            "as_of": str(as_of_val) if as_of_val else None,
             "eligible_chunks": len(chunks),
             "candidate_count": len(ordered),
             "context_bytes": used,
@@ -628,6 +661,7 @@ class SATRetriever:
             "dense_status": dense_status,
             "rerank_status": rerank_status,
             "ppr_status": ppr_status,
+            "epistemic": epistemic_summary.model_dump(),
         }
 
     def history(self, resource_id: str, component: str) -> dict:
