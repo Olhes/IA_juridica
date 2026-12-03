@@ -276,9 +276,7 @@ async def upload_document(
                 ),
             )
 
-        legacy_write = runtime.app.state.rag_engine is not None and (
-            file_ext != ".pdf" or settings.SAT_INGESTION_LEGACY_RAG
-        )
+        legacy_write = runtime.app.state.rag_engine is not None and file_ext != ".pdf"
         if legacy_write:
             await runtime.app.state.rag_engine.add_document(
                 processed_content,

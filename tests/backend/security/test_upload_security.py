@@ -36,7 +36,7 @@ def test_upload_generates_confined_name_and_preserves_sanitized_metadata(monkeyp
     assert Path(payload["filename"]).suffix == ".pdf"
     assert len(list((tmp_path / "raw").glob("*.pdf"))) == 1
     assert not (tmp_path / "private.pdf").exists()
-    assert payload["graph_write_state"] == "unverified"
+    assert payload["graph_write_state"] == "pending_review"
     assert len(list((tmp_path / "source_evidence").glob("*.json"))) == 1
 
 

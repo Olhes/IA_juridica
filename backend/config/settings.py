@@ -198,10 +198,6 @@ class Settings(BaseSettings):
     PDF_GENERATION_ENABLED: bool = True
     PDF_TEMPLATE_DIR: str = "./templates/pdf"
     PDF_OUTPUT_DIR: str = "./temp/pdfs"
-
-    # SAT no usa LLM en la ingesta. Solo habilitar para comparación con el legado
-    # después de aceptar su coste y su grafo no autoritativo.
-    SAT_INGESTION_LEGACY_RAG: bool = False
     
     def __init__(self, **kwargs):
         super().__init__(**kwargs)

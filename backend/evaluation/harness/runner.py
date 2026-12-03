@@ -242,7 +242,7 @@ async def run_retrieval(*, source="offline", cassette_path=DEFAULT_RETRIEVAL_CAS
         import main  # noqa: PLC0415
 
         live = await enter_app(main)
-        engine = main.app.state.rag_engine
+        engine = main.app.state.query_retriever
     try:
         for case in cases:
             material = {"suite": "retrieval", "case": case.id, "query": case.query, "budget": budget, "top_k": top_k,

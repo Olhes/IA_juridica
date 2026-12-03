@@ -44,9 +44,6 @@ def test_invalid_upload_is_rejected_and_cleaned(
 
 
 def test_upload_is_confined_and_passes_sanitized_metadata(api, monkeypatch, tmp_path):
-    from config.settings import settings
-
-    monkeypatch.setattr(settings, "SAT_INGESTION_LEGACY_RAG", True)
     client, main, _ = api
     monkeypatch.setattr(main, "RAW_PDFS_DIR", tmp_path / "raw")
     monkeypatch.setattr(main, "PROCESSED_DIR", tmp_path / "processed")
@@ -57,7 +54,6 @@ def test_upload_is_confined_and_passes_sanitized_metadata(api, monkeypatch, tmp_
         SimpleNamespace(process_pdf=AsyncMock(return_value="# Legal")),
         raising=False,
     )
-    main.app.state.rag_engine.add_document = AsyncMock()
     response = _upload(client, name="../../private.pdf")
     assert response.status_code == 200
     data = response.json()
@@ -65,10 +61,6 @@ def test_upload_is_confined_and_passes_sanitized_metadata(api, monkeypatch, tmp_
     assert re.fullmatch(r"[0-9a-f]{32}\.pdf", data["filename"])
     assert list((tmp_path / "raw").glob("*.pdf"))
     assert not (tmp_path / "private.pdf").exists()
-    assert (
-        main.app.state.rag_engine.add_document.await_args.args[1]["original_filename"]
-        == "private.pdf"
-    )
 
 
 def test_oversized_upload_is_rejected_without_retaining_bytes(
@@ -88,7 +80,6 @@ def test_pdf_size_exact_boundary_is_accepted_but_one_byte_more_is_not(
 ):
     from config.settings import settings
 
-    monkeypatch.setattr(settings, "SAT_INGESTION_LEGACY_RAG", True)
     client, main, _ = api
     monkeypatch.setattr(main, "RAW_PDFS_DIR", tmp_path / "raw")
     monkeypatch.setattr(main, "PROCESSED_DIR", tmp_path / "processed")
@@ -104,7 +95,6 @@ def test_pdf_size_exact_boundary_is_accepted_but_one_byte_more_is_not(
     assert _upload(client, content=b"%PDF-1.7\nX").status_code == 200
     assert _upload(client, content=b"%PDF-1.7\nXY").status_code == 413
     assert len(list((tmp_path / "raw").glob("*.pdf"))) == 1
-    main.app.state.rag_engine.add_document.assert_awaited_once()
 
 
 def test_tampered_session_cookie_cannot_access_protected_query(api):
