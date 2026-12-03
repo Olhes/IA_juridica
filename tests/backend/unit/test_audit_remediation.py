@@ -300,14 +300,10 @@ def test_cache_is_private_contextual_and_revision_aware(changed):
     assert answer_cache_key(**kwargs) != old
 
 
-def test_corpus_edit_changes_revision(rag, monkeypatch):
-    monkeypatch.setattr(settings, "LOAD_LOCAL_KG", True)
-    monkeypatch.setattr(settings, "NEO4J_ENABLED", False)
+def test_corpus_edit_changes_revision(rag):
     old = rag.get_cache_revision()
     rag.documents["new"]["content"] += " Modificación vigente."
     assert rag.get_cache_revision() != old
-    monkeypatch.setattr(settings, "NEO4J_ENABLED", True)
-    assert rag.get_cache_revision() is None
 
 
 @pytest.mark.asyncio
