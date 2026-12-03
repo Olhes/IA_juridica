@@ -1,13 +1,12 @@
 """Evalúa por separado cada etapa de la recuperación de jurisprudencia.
 
-Sistemas (``SYSTEMS``): LightRAG puro en sus modos ``naive``/``local``/``global``/
-``hybrid``/``mix``; solo léxico (BM25 local); la mezcla actual antes del rerank; el
-resultado tras el rerank con el umbral mínimo (``current_reranked``) y el mismo
+Sistemas (``SYSTEMS``): solo léxico (BM25S local); la mezcla actual antes del rerank;
+el resultado tras el rerank con el umbral mínimo (``current_reranked``) y el mismo
 rerank sin umbral (``reranked_no_threshold``) para medir su coste.
 
 Los fragmentos se mapean a segmentos con la regla de ``overlap``. Los sistemas que
-dependen de LightRAG o de Cohere solo existen con ``--run-model-evals`` (o desde un
-cassette): si no están disponibles sus métricas son ``n/a`` con la razón.
+dependen de Cohere solo existen con ``--run-model-evals`` (o desde un cassette):
+si no están disponibles sus métricas son ``n/a`` con la razón.
 """
 
 from collections import defaultdict
@@ -17,8 +16,7 @@ from typing import Optional
 from evaluation.harness.metrics import retrieval as m
 from evaluation.harness.metrics.common import Score, aggregate, merge_samples
 
-GRAPH_MODES = ("naive", "local", "global", "hybrid", "mix")
-SYSTEMS = tuple(f"lightrag_{mode}" for mode in GRAPH_MODES) + (
+SYSTEMS = (
     "lexical",
     "current_mix",
     "current_reranked",
@@ -52,26 +50,13 @@ def _chunk(doc):
 
 
 async def retrieve_bundle(engine, query, *, budget, top_k, systems=SYSTEMS) -> dict:
-    """Ejecuta los sistemas pedidos contra ``engine`` (red solo si hay LightRAG/Cohere)."""
+    """Ejecuta los sistemas pedidos contra ``engine`` (red solo si hay Cohere)."""
     import inspect
 
-    from modules.rag.services import lightrag_engine as module
-
     out: dict = {}
-    # Commits anteriores a F2 no exponen `_graph_docs` ni `trace`: esos sistemas quedan n/a con su razón.
-    can_graph = hasattr(engine, "_graph_docs")
     can_trace = "trace" in inspect.signature(engine.query_with_rerank).parameters
-    graph_ready = module.LIGHTRAG_AVAILABLE and engine.rag is not None and can_graph
-    for system in systems:
-        if system.startswith("lightrag_"):
-            if not graph_ready:
-                reason = "LightRAG no está inicializado" if can_graph else "este commit no expone `_graph_docs`"
-                out[system] = Retrieved(unavailable=reason)
-                continue
-            docs = await engine._graph_docs(query, system.removeprefix("lightrag_"), budget)
-            out[system] = Retrieved([_chunk(d) for d in docs], method="graph" if docs else "graph_empty")
-        elif system == "lexical":
-            out[system] = Retrieved([_chunk(d) for d in engine._local_candidates(query, budget)], method="bm25")
+    if "lexical" in systems:
+        out["lexical"] = Retrieved([_chunk(d) for d in engine._local_candidates(query, budget)], method="bm25")
     if {"current_mix", "current_reranked", "reranked_no_threshold"} & set(systems):
         trace: dict = {}
         if can_trace:

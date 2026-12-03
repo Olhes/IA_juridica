@@ -13,7 +13,7 @@ from evaluation.harness.metrics import retrieval as m
 from evaluation.harness.overlap import SegmentMatcher, shingles, unmapped_id
 from evaluation.harness.retrieval_eval import Retrieved, evaluate_retrieval, index_audit, retrieve_bundle
 from evaluation.harness.runner import offline_engine
-from modules.rag.services import lightrag_engine
+from retrieval import lexical_engine
 
 pytestmark = pytest.mark.harness
 
@@ -141,19 +141,19 @@ def test_jurisprudence_is_detected_by_casacion_citations_and_casacion_documents(
 
 def oracle_bundle(case, corpus, extra=None):
     chunks = [{"content": corpus.segments[sid].text, "score": 0.9} for sid in case.relevant]
-    return {"lexical": Retrieved(chunks, method="bm25"), "lightrag_naive": Retrieved(unavailable="LightRAG no está inicializado")}
+    return {"lexical": Retrieved(chunks, method="bm25"), "reranked_no_threshold": Retrieved(unavailable="sin reranker de Cohere")}
 
 
 def test_oracle_retrieval_is_perfect_and_unavailable_systems_are_na_with_reason(retrieval_cases, corpus, matcher):
     bundles = {c.id: oracle_bundle(c, corpus) for c in retrieval_cases}
-    report = evaluate_retrieval(retrieval_cases, bundles, matcher, systems=("lexical", "lightrag_naive"))
+    report = evaluate_retrieval(retrieval_cases, bundles, matcher, systems=("lexical", "reranked_no_threshold"))
     assert report["ndcg_definition"] == "binary_unique_segments_tie_averaged_v1"
     lexical = report["main"]["lexical"]
     assert lexical["evidence_recall@5"]["macro"]["value"] == pytest.approx(1.0)
     assert lexical["mrr"]["macro"]["value"] == 1.0 and lexical["chunk_precision@5"]["macro"]["value"] == 1.0
     assert lexical["empty_when_unanswerable"]["macro"]["value"] == 1.0
-    graph = report["main"]["lightrag_naive"]["evidence_recall@5"]
-    assert graph["macro"]["value"] is None and "no disponible" in graph["macro"]["na_reason"]
+    rerank = report["main"]["reranked_no_threshold"]["evidence_recall@5"]
+    assert rerank["macro"]["value"] is None and "no disponible" in rerank["macro"]["na_reason"]
     assert report["by_stratum"]["positivo"]["lexical"]["evidence_recall@5"]["n"] > 0
     assert report["by_stratum"]["negativo"]["lexical"]["evidence_recall@5"]["n"] == 0
 
@@ -203,7 +203,7 @@ async def test_offline_engine_runs_lexical_mix_and_fallback_rerank_without_netwo
     engine = offline_engine(DEFAULT_CORPUS_DIR)
     case = next(c for c in retrieval_cases if c.id == "pension-tope-embargo")
     bundle = await retrieve_bundle(engine, case.query, budget=50, top_k=5)
-    assert bundle["lightrag_mix"].unavailable and bundle["reranked_no_threshold"].unavailable
+    assert bundle["reranked_no_threshold"].unavailable
     assert bundle["lexical"].method == "bm25" and bundle["lexical"].chunks
     assert bundle["current_reranked"].method.startswith("fallback")
     assert bundle["current_reranked"].extra["reranker"] == "fallback_keyword"
@@ -213,7 +213,7 @@ async def test_offline_engine_runs_lexical_mix_and_fallback_rerank_without_netwo
 
 
 async def test_trace_exposes_every_rerank_score_without_changing_the_selection(rag, monkeypatch):
-    monkeypatch.setattr(lightrag_engine, "COHERE_AVAILABLE", True)
+    monkeypatch.setattr(lexical_engine, "COHERE_AVAILABLE", True)
     entries = [SimpleNamespace(index=1, relevance_score=0.9), SimpleNamespace(index=0, relevance_score=0.05)]
     rerank = AsyncMock(return_value=SimpleNamespace(results=entries))
     rag.cohere_client = SimpleNamespace(rerank=rerank)

@@ -209,19 +209,12 @@ KG_CHUNKS = ROOT / "backend" / "docs" / "knowledge_graph" / "kv_store_text_chunk
 
 
 def offline_engine(corpus_dir):
-    """Motor con el corpus procesado y sin red: solo recuperación léxica y rerank de respaldo."""
+    """Motor con el corpus procesado y sin red: solo recuperación léxica BM25S y rerank de respaldo."""
     import tempfile
 
-    from config.settings import settings
-    from modules.rag.services.lightrag_engine import LegalRAGEngine
+    from retrieval.lexical_engine import LexicalRAGEngine
 
-    previous, settings.LOAD_LOCAL_KG = settings.LOAD_LOCAL_KG, False
-    try:
-        engine = LegalRAGEngine(working_dir=tempfile.mkdtemp(prefix="harness-kg-"))
-    finally:
-        settings.LOAD_LOCAL_KG = previous
-    engine._ensure_initialized = lambda: None
-    engine.cohere_client = None
+    engine = LexicalRAGEngine(working_dir=tempfile.mkdtemp(prefix="harness-lexical-"))
     for path in sorted(Path(corpus_dir).glob("*.md")):
         content = path.read_text(encoding="utf-8")
         engine.documents[path.stem] = {

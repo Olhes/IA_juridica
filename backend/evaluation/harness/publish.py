@@ -56,7 +56,7 @@ def publish_suite(suite: str, report: Optional[dict]) -> dict:
     if suite == "retrieval":
         systems = {name: _metrics(metrics, RETRIEVAL_METRICS) for name, metrics in report.get("main", {}).items()
                    if any(_value(m) is not None for m in metrics.values())}
-        note = "Motor local sin LightRAG ni reranker de Cohere." if report.get("source") == "offline" else None
+        note = "Motor léxico local (BM25S) sin reranker de Cohere." if report.get("source") == "offline" else None
         if report.get("ndcg_definition") == "binary_unique_segments_tie_averaged_v1":
             note = ((note + " ") if note else "") + (
                 "nDCG@k evalúa k segmentos únicos con empates promediados; "

@@ -41,7 +41,7 @@ def test_real_systems_publish_aggregates_without_any_case_text(tmp_path):
     })
     write(tmp_path, "abc", "retrieval", {
         "meta": {"answer_source": "offline_engine"}, "source": "offline", "n_cases": 3,
-        "main": {"lexical": {"evidence_recall@5": metric(0.6), "mrr": metric(0.5)}, "lightrag_naive": {"evidence_recall@5": metric(None, 0)}},
+        "main": {"lexical": {"evidence_recall@5": metric(0.6), "mrr": metric(0.5)}, "reranked_no_threshold": {"evidence_recall@5": metric(None, 0)}},
         "index_audit": {"indexed_chunks": 10, "segment_coverage": 0.8, "gold_segments": 5, "gold_segments_covered": 4, "gold_segments_missing": [secret]},
         "corpus_quality": {"spaced_documents": ["a", "b"]},
     })
@@ -50,7 +50,7 @@ def test_real_systems_publish_aggregates_without_any_case_text(tmp_path):
     qa = published["suites"]["legal_qa"]
     assert qa["measured"] is True and qa["metrics"]["legal_factuality"] == {"macro": 0.5, "micro": 0.5, "n": 5} and qa["gold"]["adjudicated"] == 0
     retrieval = published["suites"]["retrieval"]
-    assert set(retrieval["systems"]) == {"lexical"} and "sin LightRAG" in retrieval["note"] and retrieval["spaced_ocr_documents"] == 2
+    assert set(retrieval["systems"]) == {"lexical"} and "BM25S" in retrieval["note"] and retrieval["spaced_ocr_documents"] == 2
     assert secret not in json.dumps(published)
     assert any("candidatos" in notice for notice in published["notices"]) and any("no certifican" in notice for notice in published["notices"])
 
@@ -68,7 +68,7 @@ def test_retrieval_publication_explains_the_ndcg_unit_and_version():
               "ndcg_definition": "binary_unique_segments_tie_averaged_v1",
               "main": {"lexical": {"ndcg@5": metric(1.0)}}}
     entry = publish.publish_suite("retrieval", report)
-    assert "sin LightRAG" in entry["note"]
+    assert "BM25S" in entry["note"]
     assert "segmentos únicos" in entry["note"]
     assert "sin recalcularlos" in entry["note"]
     assert entry["systems"]["lexical"]["ndcg@5"]["macro"] == 1.0
