@@ -8,6 +8,7 @@ import re
 from threading import RLock
 
 from ingestion.sat_graph.store import SATGraphStore
+from retrieval.epistemic import EpistemicConflict, annotate_hits, summarize_epistemic
 from retrieval.sat import RankStages, SATRetriever, SearchPlan, fingerprint
 from retrieval.sat_citations import article_number, match_article_heading, references, requests_literals, resolve_reference, with_prior_reference
 from retrieval.voyage import VoyageError
@@ -82,6 +83,10 @@ def _has_structural_overlap(item, children, selected) -> bool:
 
 
 def _abstain_component(result, reason, omitted):
+    extra_conflicts = [
+        EpistemicConflict.model_validate(c)
+        for c in (result.get('epistemic') or {}).get('conflicts', ())
+    ]
     return {
         **result,
         'hits': [],
@@ -91,6 +96,11 @@ def _abstain_component(result, reason, omitted):
         'omitted_components': omitted,
         'reference': {'status': 'unresolved', 'reason': reason},
         'warning': 'No puedo entregar íntegra la sección principal dentro del contexto disponible o con su estructura actual. Precisa un numeral o literal; no presentaré un fragmento como respuesta completa.',
+        'epistemic': summarize_epistemic(
+            (),
+            as_of=result.get('as_of'),
+            extra_conflicts=extra_conflicts,
+        ).model_dump(),
     }
 
 
@@ -176,7 +186,22 @@ def _expand_ranked_component(result, retriever, plan):
         })
         selected.append((item, children))
         used += size
-    return {**result, 'hits': packed, 'context_bytes': used, 'omitted_components': omitted}
+    extra_conflicts = [
+        EpistemicConflict.model_validate(c)
+        for c in (result.get('epistemic') or {}).get('conflicts', ())
+    ]
+    packed, summary = annotate_hits(
+        packed,
+        as_of=result.get('as_of') or getattr(plan, 'as_of', None),
+        extra_conflicts=extra_conflicts,
+    )
+    return {
+        **result,
+        'hits': packed,
+        'context_bytes': used,
+        'omitted_components': omitted,
+        'epistemic': summary.model_dump(),
+    }
 
 
 class SATChatRetriever:
@@ -388,7 +413,11 @@ class SATChatRetriever:
                          'prompt_attribution': _prompt_attribution(h),
                          'sat_section': h.get('sat_section'),
                          'context_complete': h.get('context_complete'),
-                         'snapshot_as_of': h.get('snapshot_as_of')},
+                         'snapshot_as_of': h.get('snapshot_as_of'),
+                         'valid_from': h.get('valid_from'),
+                         'valid_to': h.get('valid_to'),
+                         'retrieval_scores': h.get('retrieval_scores'),
+                         'epistemic': h.get('epistemic')},
         } for h in result['hits']]
         if trace is not None:
             trace.update(sat_result=result)
@@ -396,6 +425,10 @@ class SATChatRetriever:
         if not result['eligible_chunks'] and not result.get('reference'):
             warning = ('No hay versiones SAT disponibles para la fecha consultada; el sistema se abstiene.'
                        if self.as_of else 'No hay versiones SAT disponibles en el grafo.')
+        epistemic_summary = (
+            result.get('epistemic')
+            or summarize_epistemic(result.get('hits', ()), as_of=self.as_of).model_dump()
+        )
         return {'answer': '\n\n'.join(d['content'] for d in docs) if docs else 'No hay evidencia suficiente en el corpus.',
                 'documents': docs, 'sources': sorted({d['metadata']['title'] for d in docs}),
                 'rerank_scores': [d['relevance_score'] for d in docs], 'method': 'sat',
@@ -403,4 +436,5 @@ class SATChatRetriever:
                 'sat_reference': result.get('reference'), 'verbatim_answer': result.get('verbatim_answer'),
                 'sat_context_bytes': result.get('context_bytes'),
                 'sat_omitted_components': result.get('omitted_components', []),
-                'sat_as_of': self.as_of.isoformat() if self.as_of else None}
+                'sat_as_of': self.as_of.isoformat() if self.as_of else None,
+                'sat_epistemic': epistemic_summary}

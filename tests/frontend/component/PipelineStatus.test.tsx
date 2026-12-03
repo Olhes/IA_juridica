@@ -16,7 +16,7 @@ test('etapas en vivo marcan la activa y las terminadas, en español y quechua', 
   expect(screen.getByText('Redactando').closest('li')).toHaveAttribute('aria-current', 'step');
   expect(screen.queryByText('Traduciendo')).toBeNull();
   rerender(<StageProgress language="quechua" stage="translate_out" completed={['retrieval', 'generation', 'validation']} />);
-  expect(screen.getByText('Runasimiman tikrashan').closest('li')).toHaveAttribute('aria-current', 'step');
+  expect(screen.getByText('Runashimiman tikraykan').closest('li')).toHaveAttribute('aria-current', 'step');
 });
 
 test('la traducción de entrada y salida se muestra como un único paso', () => {
@@ -36,7 +36,7 @@ test('error muestra texto según code, sin eco del servidor, y reintenta solo si
   rerender(<StreamErrorCard language="spanish" error={{ code: 'INTERNAL_ERROR', retryable: false }} onRetry={retry} />);
   expect(screen.queryByRole('button', { name: 'Reintentar' })).toBeNull();
   rerender(<StreamErrorCard language="quechua" error={{ code: 'TIMEOUT', retryable: true }} onRetry={retry} />);
-  expect(screen.getByRole('button', { name: 'Yapamanta ruway' })).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Yapay ruray' })).toBeVisible();
 });
 
 test('tiempo de respuesta muestra segundos y desglose por etapa', () => {

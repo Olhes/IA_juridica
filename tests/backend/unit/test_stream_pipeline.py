@@ -305,11 +305,87 @@ async def test_sat_section_consolidates_citations_without_truncating_source():
     assert other["key"] == "ley:99999" and other["status"] == "unverified"
 
 async def test_evidence_reports_retrieval_origin_and_cited_jurisprudence():
-    graph = {"content": "Resolvió la Casación 2154-2018, Arequipa.", "metadata": {"title": "Grafo", "retrieval_origin": "lightrag"}, "relevance_score": 0.7}
+    graph = {"content": "Resolvió la Casación 2154-2018, Arequipa.", "metadata": {"title": "Grafo", "retrieval_origin": "sat"}, "relevance_score": 0.7}
     lexical = {"content": "Texto sin jurisprudencia.", "metadata": {"title": "Léxico"}, "relevance_score": 0.4}
     state = make_state(retrieval=AsyncMock(return_value={"documents": [graph, lexical], "method": "cohere_rerank"}))
     metadata = (await answer_query(state, "Consulta", "spanish"))["metadata"]
     first, second = metadata["evidence"]
-    assert (first["origin"], first["jurisprudence"]) == ("lightrag", ["casacion:2154-2018"])
+    assert (first["origin"], first["jurisprudence"]) == ("sat", ["casacion:2154-2018"])
     assert (second["origin"], second["jurisprudence"]) == ("lexical", [])
     assert metadata["retrieval_method"] == "cohere_rerank"
+
+
+async def test_sat_epistemic_guides_prompt_propagates_warnings_and_blocks_conflict_cache():
+    epistemic_conflict = {
+        "status": "hypothesis",
+        "consistency": "conflict",
+        "as_of": None,
+        "validity": {"valid_from": "2024-01-01", "valid_to": None, "checked_through": None, "is_complete": False},
+        "conflicts": [{"work_id": "work:a29", "label": "Artículo 29", "version_ids": ["ctv:1", "ctv:2"], "reason": "overlapping_divergent_versions", "validity_windows": []}],
+        "warnings": ["Conflicto de versiones solapadas y divergentes en Artículo 29 (ctv:1, ctv:2)."],
+        "hit_counts": {"total": 1, "axiom": 0, "fact": 0, "hypothesis": 1},
+    }
+    doc_epistemic = {
+        "status": "hypothesis",
+        "consistency": "conflict",
+        "validity": {"valid_from": "2024-01-01", "valid_to": None, "snapshot_as_of": None, "checked_through": None},
+        "scores": {"rrf": 0.03, "cosine": 0.85, "rerank": 0.91},
+        "warnings": ["Cita histórica o texto sustituido; no acredita vigencia actual."],
+    }
+    state = make_state()
+    state.query_retriever = SimpleNamespace(
+        query_with_rerank=AsyncMock(
+            return_value={
+                "method": "sat",
+                "sat_as_of": None,
+                "sat_epistemic": epistemic_conflict,
+                "documents": [
+                    {
+                        "content": "Artículo 29 texto divergente.",
+                        "relevance_score": 0.03,
+                        "metadata": {
+                            "title": "Ley 30490",
+                            "retrieval_origin": "sat",
+                            "epistemic": doc_epistemic,
+                            "retrieval_scores": doc_epistemic["scores"],
+                        },
+                    }
+                ],
+            }
+        )
+    )
+    result = await answer_query(state, "Consulta conflictiva", "spanish", cache_key="conflict-key")
+    prompt = state.legal_agent.respond_general.call_args.kwargs["enriched_prompt"]
+    assert "Advertencia epistémica (conflicto) (Artículo 29)" in prompt
+    assert "Advertencia epistémica (hipótesis)" in prompt
+    assert result["metadata"]["sat_epistemic"] == epistemic_conflict
+    assert result["metadata"]["evidence"][0]["epistemic"] == doc_epistemic
+    assert result["metadata"]["evidence"][0]["retrieval_scores"] == doc_epistemic["scores"]
+    assert epistemic_conflict["warnings"][0] in result["validation"]["warnings"]
+    state.llm_optimizer.cache_response.assert_not_called()
+
+
+async def test_sat_epistemic_conflict_abstention_surfaces_conflict_reason():
+    state = make_state(documents=False)
+    warning = "Conflicto de versiones solapadas y divergentes en Artículo 1 (ctv:a, ctv:b)."
+    state.query_retriever = SimpleNamespace(
+        query_with_rerank=AsyncMock(
+            return_value={
+                "method": "sat",
+                "documents": [],
+                "sat_epistemic": {
+                    "status": None,
+                    "consistency": "conflict",
+                    "as_of": "2025-01-01",
+                    "validity": {"valid_from": None, "valid_to": None, "checked_through": None, "is_complete": False},
+                    "conflicts": [{"work_id": "work:1", "label": "Artículo 1", "version_ids": ["ctv:a", "ctv:b"], "reason": "overlapping_divergent_versions", "validity_windows": []}],
+                    "warnings": [warning],
+                    "hit_counts": {"total": 0, "axiom": 0, "fact": 0, "hypothesis": 0},
+                },
+            }
+        )
+    )
+    result = await answer_query(state, "Consulta abstención", "spanish")
+    assert result["response"]["respuesta_espanol"] == warning
+    assert warning in result["validation"]["warnings"]
+    assert result["metadata"]["sat_epistemic"]["consistency"] == "conflict"

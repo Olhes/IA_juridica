@@ -18,15 +18,8 @@ class LegalIngestionPipeline:
     def __init__(self, rag_engine=None, pdf_processor=None, evidence_store_dir=None,
                  legacy_rag_write=None, docs_root=None, sat_store_factory=runtime_sat_store):
         self.pdf_processor = pdf_processor
-        self.legacy_rag_write = (
-            settings.SAT_INGESTION_LEGACY_RAG if legacy_rag_write is None
-            else legacy_rag_write
-        )
         self.rag_engine = rag_engine
-        if self.legacy_rag_write and self.rag_engine is None:
-            from modules.rag.services.lightrag_engine import LegalRAGEngine
-
-            self.rag_engine = LegalRAGEngine()
+        self.legacy_rag_write = bool(legacy_rag_write and self.rag_engine is not None)
         self.file_utils = FileUtils()
 
         # Directorios

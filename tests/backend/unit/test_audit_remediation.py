@@ -77,7 +77,7 @@ async def test_translation_preserves_reference_only_segments_without_provider(tr
 @pytest.mark.asyncio
 async def test_long_translation_preserves_tail_structure_and_references(translator):
     original = (
-        "Texto legal largo. " * 550 + "\n\n1. Artículo 42 de Ley 1234 [2]\n"
+        "Texto legal largo. " * 550 + "\n\n1. Artículo 42 de Ley  1234 [2]\n"
         "2. Advertencia final https://example.invalid/norma\n\nMARCADOR_FINAL"
     )
     result = await translator.translate(original, "es", "qu")
@@ -107,6 +107,40 @@ async def test_translation_rejects_empty_truncated_or_missing_citation(
     assert not result["success"]
     assert result["original_text"] == original and result["warning"]
     assert not translator.translation_cache
+
+
+@pytest.mark.asyncio
+async def test_translation_allows_sov_reference_reordering_and_placeholder_spacing(translator):
+    translator._translate_with_google.side_effect = None
+    translator._translate_with_google.return_value = {
+        "success": True,
+        "translated_text": "zxqref 1 qxz nisqaman hina ZXQREF0QXZ qillqasqa.",
+        "method": "google_translate",
+    }
+    result = await translator.translate("Según Artículo 42 de Ley 1234", "es", "qu")
+    assert result["success"] is True
+    assert result["translated_text"] == "Ley 1234 nisqaman hina Artículo 42 qillqasqa."
+
+
+@pytest.mark.asyncio
+async def test_translation_preserves_markdown_structure_without_placeholder_bloat(translator):
+    original = (
+        "### Respuesta\n\n"
+        "Para solicitar una pensión de alimentos:\n\n"
+        "1. **Solicitud escrita** con datos completos.\n"
+        "   - Nombre y DNI.\n"
+        "   - Domicilio y teléfono.\n"
+        "2. **Copia del DNI** del solicitante.\n\n"
+        "### Nota:\n"
+        "- Presentar partida de nacimiento."
+    )
+    result = await translator.translate(original, "es", "qu")
+    assert result["success"] is True
+    assert result["translated_text"] == original
+    # Structure (newlines, headings, numbered/bulleted lists) must stay in Python,
+    # never sent to Google Translate as ZXQREF placeholders that get dropped.
+    for call in translator._translate_with_google.await_args_list:
+        assert "ZXQREF" not in call.args[0]
 
 
 @pytest.mark.asyncio
@@ -266,14 +300,10 @@ def test_cache_is_private_contextual_and_revision_aware(changed):
     assert answer_cache_key(**kwargs) != old
 
 
-def test_corpus_edit_changes_revision(rag, monkeypatch):
-    monkeypatch.setattr(settings, "LOAD_LOCAL_KG", True)
-    monkeypatch.setattr(settings, "NEO4J_ENABLED", False)
+def test_corpus_edit_changes_revision(rag):
     old = rag.get_cache_revision()
     rag.documents["new"]["content"] += " Modificación vigente."
     assert rag.get_cache_revision() != old
-    monkeypatch.setattr(settings, "NEO4J_ENABLED", True)
-    assert rag.get_cache_revision() is None
 
 
 @pytest.mark.asyncio

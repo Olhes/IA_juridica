@@ -19,21 +19,18 @@ import {
   waitForBackendHealth,
 } from "../../../scripts/dev-full.mjs";
 
-test("both retrieval engines use the same local ports", () => {
+test("SAT is the sole retrieval engine on standard local ports", () => {
   assert.deepEqual(developmentProfile([]), developmentProfile(["--sat"]));
   assert.deepEqual(developmentProfile([]), {
     RAG_ENGINE: "sat", DEV_BACKEND_PORT: "8000", DEV_FRONTEND_PORT: "3000",
   });
-  assert.deepEqual(developmentProfile(["--lightrag"]), {
-    RAG_ENGINE: "lightrag", DEV_BACKEND_PORT: "8000", DEV_FRONTEND_PORT: "3000",
-  });
   assert.deepEqual(developmentProfile(["--", "--sat"]), developmentProfile(["--sat"]));
-  assert.throws(() => developmentProfile(["--sat", "--lightrag"]));
+  assert.throws(() => developmentProfile(["--lightrag"]));
   assert.throws(() => developmentProfile(["--unknown"]));
 });
 
-test("both retrieval engines retain the existing Google OAuth callback", () => {
-  for (const args of [[], ["--lightrag"]]) {
+test("SAT profile retains the existing Google OAuth callback", () => {
+  for (const args of [[], ["--sat"]]) {
     const env = profileEnvironment(developmentProfile(args));
     assert.equal(env.GOOGLE_REDIRECT_URI, "http://localhost:8000/auth/google/callback");
     assert.equal(env.GOOGLE_FRONTEND_CALLBACK_URI, "http://localhost:3000/auth/callback");
@@ -43,7 +40,7 @@ test("both retrieval engines retain the existing Google OAuth callback", () => {
 
 test("readiness checks the selected backend rather than the default", async () => {
   const url = BACKEND_HEALTH_URL;
-  const engines = ["lightrag", "sat"];
+  const engines = ["other", "sat"];
   await waitForBackendHealth({
     url, engine: "sat", sleepFn: async () => {}, fetchImpl: async (actual) => {
       assert.equal(actual, url);
@@ -95,7 +92,7 @@ test("SAT uses the SurrealDB corpus initializer", async () => {
   };
 
   assert.equal(await ensureSatCorpus({
-    RAG_ENGINE: "lightrag", runProcess: recorder(0),
+    RAG_ENGINE: "other", runProcess: recorder(0),
   }), "skipped");
   assert.deepEqual(calls, []);
 

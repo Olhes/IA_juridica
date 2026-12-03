@@ -31,7 +31,7 @@ test('evidencia insuficiente muestra la tarjeta con recursos de ayuda y teléfon
 
 test('tarjeta de evidencia insuficiente existe en quechua y reemplaza chips y panel', () => {
   const { rerender } = render(<InsufficientEvidenceCard language="quechua" />);
-  expect(screen.getByText('Corpuspi mana haypachu willakuy')).toBeVisible();
+  expect(screen.getByText('Corpuschaw mana haypatsu willakuy')).toBeVisible();
   rerender(<AssistantEvidence language="spanish" apiResponse={withMetadata({ evidence_status: 'insufficient_evidence', citations })} />);
   expect(screen.getByRole('region', { name: /no hay evidencia suficiente/i })).toBeVisible();
   expect(screen.queryByText('Art. 475 CC')).toBeNull();
@@ -142,7 +142,7 @@ test('la terminal muestra tarjeta, chips y panel solo en respuestas finales del 
 });
 
 const jurisprudence = [
-  { source: 'Casación 2154-2018', relevance: 0.82, excerpt: 'Condicionar la visita al pago menoscaba al menor', origin: 'lightrag', jurisprudence: ['casacion:2154-2018'] },
+  { source: 'Casación 2154-2018', relevance: 0.82, excerpt: 'Condicionar la visita al pago menoscaba al menor', origin: 'sat', jurisprudence: ['casacion:2154-2018'] },
   { source: 'Guía de pensión', relevance: 0.4, excerpt: 'Sin jurisprudencia', origin: 'lexical', jurisprudence: [] },
 ];
 
@@ -157,7 +157,7 @@ test('jurisprudencia relacionada muestra relevancia y camino de recuperación so
   expect(screen.getByText('Casación 2154-2018', { selector: 'p.font-semibold' })).toBeVisible();
   expect(screen.getByText(/Casaciones citadas: Casación 2154-2018/)).toBeVisible();
   expect(screen.getByRole('meter', { name: 'Relevancia 82 %' })).toHaveAttribute('aria-valuenow', '82');
-  expect(screen.getByText(/Grafo de conocimiento, reordenada por el reranker semántico/)).toBeVisible();
+  expect(screen.getByText(/SAT-Graph, reordenada por el reranker semántico/)).toBeVisible();
   expect(screen.queryByText('Guía de pensión')).toBeNull();
 });
 
@@ -165,8 +165,8 @@ test('jurisprudencia relacionada tolera relevancia ausente, método desconocido 
   const { rerender, container } = render(
     <RelatedJurisprudence language="quechua" apiResponse={withMetadata({ evidence: [{ ...jurisprudence[0], relevance: null }] })} />,
   );
-  expect(screen.getByRole('region', { name: 'Kikin hina jurisprudencia' })).toBeVisible();
-  expect(screen.getByText('Mana tupusqachu')).toBeVisible();
+  expect(screen.getByRole('region', { name: 'Kikinnaw jurisprudencia' })).toBeVisible();
+  expect(screen.getByText('Mana tupushqatsu')).toBeVisible();
   rerender(<RelatedJurisprudence language="spanish" apiResponse={withMetadata({ evidence: [jurisprudence[1]] })} />);
   expect(container).toBeEmptyDOMElement();
 });
@@ -203,8 +203,8 @@ test('aviso de traducción informa cuando se muestra el español por falla y no 
 
 test('aviso de traducción existe en quechua y no aparece sin traducción', () => {
   const { rerender, container } = render(<TranslationNotice language="quechua" apiResponse={bilingual(translated({ quality: 'alta' }))} />);
-  expect(screen.getByText('Runasimi allin kaynin: allin')).toBeVisible();
-  expect(screen.getByRole('button', { name: 'Castellano kaqta qhaway' })).toBeVisible();
+  expect(screen.getByText('Runashimi alli kaynin: alli')).toBeVisible();
+  expect(screen.getByRole('button', { name: 'Castellano kaqta rikay' })).toBeVisible();
   rerender(<TranslationNotice language="spanish" apiResponse={withMetadata({})} />);
   expect(container).toBeEmptyDOMElement();
 });

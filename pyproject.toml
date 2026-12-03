@@ -16,7 +16,6 @@ dependencies = [
   "docling==2.133.0",
   "pypdf==6.19.0",
   "python-multipart==0.0.32",
-  "lightrag-hku==1.5.7",
   "deepeval==4.2.8",
   "redis==8.1.0",
   "reportlab==5.0.1",

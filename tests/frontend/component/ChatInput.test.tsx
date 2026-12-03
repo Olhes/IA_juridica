@@ -30,7 +30,7 @@ test('entrada no autenticada redirige sin enviar ni perder texto', async () => {
 test('entrada quechua selecciona ejemplo y enfoca sin enviar automáticamente', async () => {
   const send = vi.fn(); const user = userEvent.setup(); render(<ChatInput language="quechua" isLoading={false} onSend={send} />);
   await user.click(screen.getByRole('button', { name: 'Llakichikuyta willay' }));
-  expect(screen.getByRole('textbox')).toHaveFocus(); expect(screen.getByRole('textbox')).toHaveValue('¿Imaynatataq llakichikuyta willaqman rini?'); expect(send).not.toHaveBeenCalled();
+  expect(screen.getByRole('textbox')).toHaveFocus(); expect(screen.getByRole('textbox')).toHaveValue('¿Imanawtaq llakichikuyta willaqman rii?'); expect(send).not.toHaveBeenCalled();
 });
 test('entrada en carga bloquea cambios y permite abortar sin limpiar', async () => {
   const abort = vi.fn(); const clear = vi.fn(); const user = userEvent.setup();

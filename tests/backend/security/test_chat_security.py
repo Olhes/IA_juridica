@@ -279,9 +279,3 @@ def test_public_errors_and_logs_are_redacted(monkeypatch, caplog):
         assert "sensitive prompt value" not in caplog.text
         assert "secret prompt" not in caplog.text
         assert "RuntimeError" in caplog.text
-
-
-def test_lightrag_provider_logs_are_disabled():
-    import modules.rag.services.lightrag_engine  # noqa: F401
-
-    assert logging.getLogger("lightrag").disabled

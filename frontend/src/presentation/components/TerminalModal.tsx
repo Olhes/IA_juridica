@@ -77,6 +77,47 @@ function AudioWave({ className = '' }: { className?: string }) {
   );
 }
 
+const terminalI18n = {
+  spanish: {
+    headerTitle: 'Asistente IA Jurídico',
+    headerSubtitle: 'Consultas sobre leyes y trámites legales en Perú · ',
+    qualityLink: 'Ver calidad del sistema',
+    preparingAudio: 'Preparando audio…',
+    listeningResponse: 'Escuchando respuesta',
+    listenResponse: 'Escuchar respuesta',
+    playingAudio: 'Reproduciendo',
+    stopVoice: 'Detener voz',
+    close: 'Cerrar',
+    newSession: 'Nueva consulta',
+    welcomeTitle: '¿En qué puedo ayudarte hoy?',
+    welcomeBody: 'Puedes realizar preguntas sobre pensiones de alimentos, contratos, o legislación en general.',
+    processingResponse: 'Procesando respuesta jurídica...',
+    removeAttachment: 'Quitar archivo adjunto',
+    inputAriaLabel: 'Consulta legal',
+    inputPlaceholder: 'Escribe tu consulta legal aquí...',
+    sendAriaLabel: 'Enviar consulta',
+  },
+  quechua: {
+    headerTitle: 'IA Jurídico Yanapaq',
+    headerSubtitle: 'Leykunapita tapukuna yanapaq · ',
+    qualityLink: 'Alli kayninta rikay',
+    preparingAudio: 'Rimayta rurar…',
+    listeningResponse: 'Uyariykan',
+    listenResponse: 'Uyariy',
+    playingAudio: 'Uyariykan',
+    stopVoice: 'Rimayta sayachiy',
+    close: 'Wichqay',
+    newSession: 'Mushuq tapukuy',
+    welcomeTitle: '¿Imachawtaq kanan yanapashayki?',
+    welcomeBody: 'Alimentos pensiónpita, contratokunapita, otaq llapan leykunapita tapukuyta atinki.',
+    processingResponse: 'Ley kutichiyta ruraykan...',
+    removeAttachment: 'Archivota hurquy',
+    inputAriaLabel: 'Ley tapukuy',
+    inputPlaceholder: 'Kaychaw ley tapukuykita qillqay...',
+    sendAriaLabel: 'Tapukuyta kachamuy',
+  },
+} as const satisfies Record<SupportedLanguage, Record<string, string>>;
+
 export function TerminalModal({
   isOpen,
   onClose,
@@ -114,12 +155,29 @@ export function TerminalModal({
   const { speak: speakSpanish, speaking: spanishSpeaking, stop: stopSpanish } = useTextToSpeech();
   const { speak: speakQuechua, speaking: quechuaSpeaking, loading: quechuaLoading, stop: stopQuechua } = useQuechuaTextToSpeech();
   const lastPlayedMessageId = useRef<string | null>(null);
+  const wasOpenRef = useRef(isOpen);
+  const hasOpenedBeforeRef = useRef(false);
 
   const ttsSpeaking = spanishSpeaking || quechuaSpeaking;
 
   const stopTTS = () => {
     stopSpanish();
     stopQuechua();
+  };
+
+  const handleSpeakMessage = (msg: TerminalMessage) => {
+    const isThisPlaying = msg.id === lastPlayedMessageId.current && (ttsSpeaking || quechuaLoading);
+    if (isThisPlaying) {
+      stopTTS();
+      return;
+    }
+    stopTTS();
+    lastPlayedMessageId.current = msg.id;
+    if (language === 'quechua') {
+      speakQuechua(msg.content);
+    } else {
+      speakSpanish(toSpeechText(msg.content));
+    }
   };
 
   // Sync voice input from parent
@@ -139,8 +197,31 @@ export function TerminalModal({
     }
   }, [voiceInput, onVoiceInputChange]);
 
-  // Auto-play TTS when using microphone and new assistant message arrives
+  // Stop TTS when closing, and sync lastPlayedMessageId on reopen so old messages don't auto-play.
   useEffect(() => {
+    if (!isOpen) {
+      if (wasOpenRef.current) {
+        hasOpenedBeforeRef.current = true;
+      }
+      wasOpenRef.current = false;
+      stopSpanish();
+      stopQuechua();
+      return;
+    }
+    if (!wasOpenRef.current) {
+      wasOpenRef.current = true;
+      if (hasOpenedBeforeRef.current) {
+        const lastMessage = messages[messages.length - 1];
+        if (lastMessage && !lastMessage.isUser && !lastMessage.isStreaming && lastMessage.content) {
+          lastPlayedMessageId.current = lastMessage.id;
+        }
+      }
+    }
+  }, [isOpen, messages, stopSpanish, stopQuechua]);
+
+  // Auto-play TTS only while window is open and a new assistant message arrives
+  useEffect(() => {
+    if (!isOpen) return;
     // For Spanish: only auto-play if using microphone
     // For Quechua: always auto-play (to test TTS)
     const shouldAutoPlay = language === 'quechua' ? true : autoPlayTTS;
@@ -161,7 +242,7 @@ export function TerminalModal({
         }
       }
     }
-  }, [messages, isLoading, autoPlayTTS, ttsSpeaking, quechuaLoading, language, speakSpanish, speakQuechua]);
+  }, [isOpen, messages, isLoading, autoPlayTTS, ttsSpeaking, quechuaLoading, language, speakSpanish, speakQuechua]);
 
   useEffect(() => {
     if (!isOpen) return;
@@ -186,6 +267,8 @@ export function TerminalModal({
 
   if (!isOpen) return null;
 
+  const t = terminalI18n[language];
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
     if (!input.trim() || isLoading || sendDisabled) return;
@@ -208,14 +291,14 @@ export function TerminalModal({
             </div>
             <div className="min-w-0">
               <h2 id="terminal-title" className="font-display text-xl font-extrabold leading-tight text-[#26162F] flex items-center gap-2">
-                Asistente IA Jurídico
+                {t.headerTitle}
                 <span className="font-sans text-xs px-2.5 py-0.5 rounded-full bg-emerald-50 text-emerald-700 font-extrabold">
                   Online
                 </span>
               </h2>
               <p className="text-sm text-slate-600">
-                Modelo neural de consulta de leyes y regulaciones ·{' '}
-                <a href="/calidad" className="font-bold text-indigo-700 underline hover:text-indigo-800">{language === 'quechua' ? 'Allin kayninta qhaway' : 'Ver calidad del sistema'}</a>
+                {t.headerSubtitle}
+                <a href="/calidad" className="font-bold text-indigo-700 underline hover:text-indigo-800">{t.qualityLink}</a>
               </p>
             </div>
           </div>
@@ -225,15 +308,13 @@ export function TerminalModal({
               <div className="flex items-center gap-2 rounded-full bg-indigo-50 pl-4 pr-1 py-1 text-indigo-700">
                 <AudioWave />
                 <span role="status" className="hidden sm:inline text-sm font-extrabold">
-                  {quechuaLoading && !ttsSpeaking
-                    ? (language === 'quechua' ? 'Rimayta ruraspa…' : 'Preparando audio…')
-                    : (language === 'quechua' ? 'Uyarichkan' : 'Escuchando respuesta')}
+                  {quechuaLoading && !ttsSpeaking ? t.preparingAudio : t.listeningResponse}
                 </span>
                 <button
                   onClick={stopTTS}
                   className="w-9 h-9 rounded-full flex items-center justify-center bg-white text-indigo-700 hover:bg-indigo-100 transition-colors"
-                  aria-label="Detener voz"
-                  title="Detener voz"
+                  aria-label={t.stopVoice}
+                  title={t.stopVoice}
                 >
                   <VolumeX className="w-4 h-4" />
                 </button>
@@ -242,7 +323,7 @@ export function TerminalModal({
             <button
               onClick={onClose}
               className="w-11 h-11 rounded-lg flex items-center justify-center border-2 border-slate-900 bg-white text-slate-900 hover:bg-slate-100 transition-colors"
-              aria-label="Cerrar"
+              aria-label={t.close}
             >
               <X className="w-5 h-5" />
             </button>
@@ -256,7 +337,7 @@ export function TerminalModal({
               <p role="status">{notice}</p>
               {onNewSession && sendDisabled && (
                 <button type="button" onClick={onNewSession} className="mt-2 underline">
-                  Nueva consulta
+                  {t.newSession}
                 </button>
               )}
             </div>
@@ -266,9 +347,9 @@ export function TerminalModal({
               <div className="w-14 h-14 rounded-2xl bg-amber-400 flex items-center justify-center text-slate-900">
                 <Bot className="w-7 h-7" />
               </div>
-              <h3 className="font-display text-2xl font-extrabold text-[#26162F]">¿En qué puedo ayudarte hoy?</h3>
+              <h3 className="font-display text-2xl font-extrabold text-[#26162F]">{t.welcomeTitle}</h3>
               <p className="text-base text-slate-600">
-                Puedes realizar preguntas sobre pensiones de alimentos, contratos, o legislación en general.
+                {t.welcomeBody}
               </p>
             </div>
           )}
@@ -302,12 +383,39 @@ export function TerminalModal({
                 {!msg.isUser && msg.id === lastPlayedMessageId.current && (ttsSpeaking || quechuaLoading) && (
                   <div className="mb-3 inline-flex items-center gap-2 rounded-full bg-indigo-50 px-3 py-1.5 text-xs font-extrabold text-indigo-700">
                     <AudioWave className="h-3.5" />
-                    {quechuaLoading && !ttsSpeaking ? 'Preparando audio…' : 'Reproduciendo'}
+                    {quechuaLoading && !ttsSpeaking ? t.preparingAudio : t.playingAudio}
                   </div>
                 )}
                 {msg.isUser
                   ? <p className="whitespace-pre-wrap text-left text-[16px] leading-[1.7]">{msg.content}</p>
                   : msg.content && <MarkdownRenderer content={msg.content} isStreaming={msg.isStreaming} />}
+                {!msg.isUser && !msg.isStreaming && msg.content && (
+                  <div className="mt-2.5 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => handleSpeakMessage(msg)}
+                      disabled={quechuaLoading && msg.id !== lastPlayedMessageId.current}
+                      aria-label={
+                        msg.id === lastPlayedMessageId.current && (ttsSpeaking || quechuaLoading)
+                          ? t.stopVoice
+                          : t.listenResponse
+                      }
+                      className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs font-bold text-slate-700 hover:bg-indigo-50 hover:text-indigo-700 hover:border-indigo-200 transition-colors disabled:opacity-50"
+                    >
+                      {msg.id === lastPlayedMessageId.current && (ttsSpeaking || quechuaLoading) ? (
+                        <>
+                          <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                          {t.stopVoice}
+                        </>
+                      ) : (
+                        <>
+                          <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          {t.listenResponse}
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )}
                 {!msg.isUser && msg.isStreaming && (msg.stage || msg.completedStages?.length) ? (
                   <StageProgress language={language} stage={msg.stage} completed={msg.completedStages} />
                 ) : null}
@@ -341,7 +449,7 @@ export function TerminalModal({
           {isLoading && (
             <div className="flex items-center gap-3 max-w-5xl mx-auto text-slate-600 text-sm font-bold pl-14">
               <Loader2 className="w-4 h-4 animate-spin text-indigo-600" />
-              <span role="status">Procesando respuesta jurídica...</span>
+              <span role="status">{t.processingResponse}</span>
             </div>
           )}
 
@@ -368,7 +476,7 @@ export function TerminalModal({
                 <button
                   type="button"
                   onClick={onRemoveAttachment}
-                  aria-label="Quitar archivo adjunto"
+                  aria-label={t.removeAttachment}
                   className="p-1 rounded-md hover:bg-slate-200 transition-colors"
                 >
                   <XIcon className="w-3.5 h-3.5 text-slate-700" />
@@ -380,11 +488,11 @@ export function TerminalModal({
             <div className="flex items-center gap-2 bg-white border-2 border-slate-900 rounded-3xl p-2 pl-4 focus-within:ring-4 focus-within:ring-indigo-100 transition-shadow">
               <input
                 ref={inputRef}
-                aria-label="Consulta legal"
+                aria-label={t.inputAriaLabel}
                 type="text"
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
-                placeholder="Escribe tu consulta legal aquí..."
+                placeholder={t.inputPlaceholder}
                 className="flex-1 min-w-0 bg-transparent py-2.5 text-[17px] text-[#26162F] placeholder-slate-500"
                 // El foco lo marca el anillo del contenedor; la regla global de outline ganaría a una clase.
                 style={{ outline: 'none' }}
@@ -392,7 +500,7 @@ export function TerminalModal({
               />
               <button
                 type="submit"
-                aria-label="Enviar consulta"
+                aria-label={t.sendAriaLabel}
                 disabled={(!input.trim() && !attachedFile) || isLoading || sendDisabled}
                 className="w-[46px] h-[46px] shrink-0 bg-indigo-600 hover:bg-indigo-700 text-white rounded-xl transition-colors disabled:opacity-40 disabled:hover:bg-indigo-600 flex items-center justify-center active:scale-95"
               >

@@ -45,17 +45,17 @@ const landingI18n = {
     ],
   },
   quechua: {
-    badge: 'Iskay simipi yanapaq legal',
-    title: 'Kunan punchawpi ruray atina legal orientacion',
+    badge: 'Ishkay shimichaw yanapaq legal',
+    title: 'Kanan punchawchaw ruray atina legal orientacion',
     description:
-      'Llakichikuy, alimentos, proteccion, proceso legal Peru suyumanta tapukuy. IA Juridicaqa sutinchasqa simipi pusasunki, paso paso.',
+      'Llakichikuy, alimentos, proteccion, proceso legal Peru suyupita tapukuy. IA Juridicaqa shutinchashqa shimichaw pushashunki, paso paso.',
     ctaPrimary: 'Tapukuyta qallariy',
-    ctaSecondary: 'Sapa kuti tapukuykunata qhaway',
-    sectionTitle: 'Imaynatam yanapasunki',
+    ctaSecondary: 'Sapa kuti tapukuykunata rikay',
+    sectionTitle: 'Imanawmi yanapashunki',
     bullets: [
-      { Icon: ShieldCheck, text: 'Ordenasqa kutichiykunawan, paso rekomendasqa.' },
-      { Icon: Compass, text: 'Iskay simi yanapay: espanol, quechua.' },
-      { Icon: MessageSquare, text: 'Utqay chat puriy, kasuyki allinta hamutananpaq.' },
+      { Icon: ShieldCheck, text: 'Ordenashqa kutichiykunawan, paso rekomendashqa.' },
+      { Icon: Compass, text: 'Ishkay shimi yanapay: espanol, quechua.' },
+      { Icon: MessageSquare, text: 'Utqay chat puriy, kasuyki allita hamutananpaq.' },
     ],
   },
 } as const;

@@ -58,7 +58,7 @@ test('si el envío falla se explica y se puede reintentar sin perder lo escrito'
 
 test('cancelar cierra el formulario y la barra existe en quechua', async () => {
   const { user } = setup('quechua');
-  await user.click(screen.getByRole('button', { name: 'Mana yanapaq' }));
+  await user.click(screen.getByRole('button', { name: 'Mana yanapaqtsu' }));
   expect(screen.getByText('¿Imataq pantarqan?')).toBeVisible();
   await user.click(screen.getByRole('button', { name: 'Ama' }));
   expect(screen.queryByText('¿Imataq pantarqan?')).toBeNull();
