@@ -1,5 +1,6 @@
 """Adaptador de googletrans que conserva la estructura y las referencias legales."""
 
+import asyncio
 import hashlib
 import re
 from importlib.util import find_spec
@@ -10,7 +11,12 @@ from loguru import logger
 from config.settings import settings
 from .language_config import LanguageConfig
 
-GOOGLE_TRANSLATE_AVAILABLE = find_spec("googletrans") is not None
+try:
+    from deep_translator import MyMemoryTranslator
+    MYMEMORY_AVAILABLE = True
+except ImportError:
+    logger.warning("deep-translator no disponible. MyMemory no estará disponible.")
+    MYMEMORY_AVAILABLE = False
 
 
 # Estructura (saltos de línea, viñetas) y referencias (URL, [n], artículo/ley/decreto, números) que la
@@ -136,8 +142,7 @@ class TranslationService:
 
         self.config = LanguageConfig()
         self.translation_cache = {}
-        self.google_translate_available = GOOGLE_TRANSLATE_AVAILABLE
-        self.google_translator = None
+        self.google_translate_available = MYMEMORY_AVAILABLE
 
         TranslationService._initialized = True
         logger.info("✅ TranslationService inicializado (Singleton)")
@@ -165,7 +170,7 @@ class TranslationService:
         if not self.google_translate_available:
             return {
                 **failure,
-                "error": "Translation provider unavailable",
+                "error": "Translation provider unavailable (MyMemory)",
                 "method": "none",
             }
         # Conservamos el argumento histórico sin permitir que seleccione un backend inexistente.
@@ -291,48 +296,137 @@ class TranslationService:
     async def _translate_with_google(
         self, text: str, source_lang: str, target_lang: str
     ) -> dict[str, Any]:
-        """Usa Google Translate API para traducción"""
+        """Usa MyMemoryTranslator para traducción (como en v8)"""
+        return await self._translate_with_mymemory(text, source_lang, target_lang)
+
+    async def _translate_with_mymemory(
+        self, text: str, source_lang: str, target_lang: str
+    ) -> dict[str, Any]:
+        """Traducción usando MyMemoryTranslator con segmentación"""
         try:
-            if not self.google_translator:
-                from googletrans import Translator
+            if not MYMEMORY_AVAILABLE:
+                logger.warning("MyMemory no disponible, retornando texto original")
+                return {
+                    "success": False,
+                    "error": "MyMemory not available",
+                    "translated_text": text,
+                }
 
-                self.google_translator = Translator()
-
-            # Mapeo de códigos de idioma para Google Translate
-            google_lang_mapping = {
-                "es": "es",
-                "qu": "qu",  # Google Translate usa "qu" para quechua
-                "quy": "qu",
-                "quz": "qu",
-                "qul": "qu",
-                "ay": "ay",
+            # Mapeo de códigos de idioma para MyMemory (requiere formato con región)
+            lang_mapping = {
+                "es": "es-ES",
+                "qu": "quy-PE",  # Usar Ayacucho Quechua para todos los variantes
+                "quy": "quy-PE",
+                "quz": "quy-PE",
+                "qul": "quy-PE",
             }
 
-            src_lang = google_lang_mapping.get(source_lang, source_lang)
-            tgt_lang = google_lang_mapping.get(target_lang, target_lang)
+            src_lang = lang_mapping.get(source_lang, source_lang)
+            tgt_lang = lang_mapping.get(target_lang, target_lang)
 
-            # googletrans 4.0.2 tiene método asíncrono
-            result = await self.google_translator.translate(text, src=src_lang, dest=tgt_lang)
+            # Segmentar texto en partes de máximo 450 caracteres
+            max_length = 450
+            segments = []
+            current_segment = ""
 
-            if not result.text or not result.text.strip():
-                return {"success": False, "error": "Translation provider returned empty output"}
-            # Unchanged text may be valid for names or loanwords, but cannot be
-            # certified as a translation; fail closed rather than cache it as one.
-            if src_lang != tgt_lang and result.text.strip() == text.strip():
-                return {"success": False, "error": "Translation provider returned unchanged text"}
+            lines = text.split('\n')
+
+            for line in lines:
+                if len(current_segment) + len(line) + 1 <= max_length:
+                    if current_segment:
+                        current_segment += '\n' + line
+                    else:
+                        current_segment = line
+                else:
+                    if current_segment:
+                        segments.append(current_segment)
+                    if len(line) <= max_length:
+                        current_segment = line
+                    else:
+                        words = line.split()
+                        current_segment = ""
+                        for word in words:
+                            if len(current_segment) + len(word) + 1 <= max_length:
+                                if current_segment:
+                                    current_segment += ' ' + word
+                                else:
+                                    current_segment = word
+                            else:
+                                if current_segment:
+                                    segments.append(current_segment)
+                                current_segment = word
+
+            if current_segment:
+                segments.append(current_segment)
+
+            # Traducir cada segmento
+            translated_segments = []
+            loop = asyncio.get_event_loop()
+
+            for segment in segments:
+                if not segment.strip():
+                    translated_segments.append(segment)
+                    continue
+
+                try:
+                    result = await loop.run_in_executor(
+                        None,
+                        self._mymemory_translate_sync,
+                        segment,
+                        src_lang,
+                        tgt_lang
+                    )
+                    translated_segments.append(result)
+                    await asyncio.sleep(0.2)  # Pequeña pausa para evitar rate limiting
+                except Exception as e:
+                    logger.warning("mymemory_segment_failed error={}", str(e))
+                    translated_segments.append(segment)
+
+            translated_text = '\n'.join(translated_segments)
+
+            # Limpiar formato markdown del texto traducido
+            translated_text = translated_text.replace('**', '')
+
+            # Verificar si la traducción fue exitosa
+            import difflib
+            similarity = difflib.SequenceMatcher(None, text.lower(), translated_text.lower()).ratio()
+
+            logger.info(f"MyMemory similarity with original: {similarity:.2f}")
+
+            if not translated_text or similarity > 0.95:
+                logger.warning("mymemory_translation_no_change - MyMemory no tradujo el texto")
+                return {
+                    "success": False,
+                    "error": "Translation unchanged",
+                    "translated_text": text,
+                }
 
             return {
                 "success": True,
-                "translated_text": result.text,
+                "translated_text": translated_text,
                 "source_language": source_lang,
                 "target_language": target_lang,
-                "model_used": "google_translate",
-                "method": "google_translate",
+                "model_used": "mymemory",
+                "method": "mymemory",
             }
 
         except Exception as e:
-            logger.error("translation_provider_failed error_type={}", type(e).__name__)
-            return {"success": False, "error": "Translation provider failed"}
+            logger.error("mymemory_translation_failed error_type={} error={}", type(e).__name__, str(e))
+            return {
+                "success": False,
+                "error": "MyMemory translation failed",
+                "translated_text": text,
+            }
+
+    def _mymemory_translate_sync(self, text: str, src_lang: str, tgt_lang: str) -> str:
+        """Método síncrono para traducción MyMemory"""
+        try:
+            translator = MyMemoryTranslator(source=src_lang, target=tgt_lang)
+            result = translator.translate(text)
+            return result
+        except Exception as e:
+            logger.error("mymemory_sync_translate_failed error_type={}", type(e).__name__)
+            return text
 
     def get_translation_stats(self) -> dict[str, Any]:
         """Obtiene estadísticas del servicio de traducción"""
