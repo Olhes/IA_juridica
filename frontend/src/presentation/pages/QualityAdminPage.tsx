@@ -168,7 +168,7 @@ export function QualityAdminPage() {
           {overview.feedback_queue.map((item) => (
             <li key={item.id} className="rounded-xl border border-white/10 bg-zinc-950/40 p-4 text-sm transition-all hover:border-indigo-500/40">
               <p className="font-semibold text-zinc-100">{item.query}</p>
-              <p className="mt-1 text-zinc-400">{item.reason}{item.comment ? ` — ${item.comment}` : ''}</p>
+              <p className="mt-1 text-zinc-400">{item.reason}{item.comment ? `: ${item.comment}` : ''}</p>
               <div className="mt-3 flex gap-2">
                 <button type="button" onClick={() => void decide(item.id, 'accept')} className="rounded-xl bg-indigo-600 px-3 py-1.5 font-semibold text-white transition-all hover:bg-indigo-500">{t.accept}</button>
                 <button type="button" onClick={() => void decide(item.id, 'reject')} className="rounded-xl border border-white/10 px-3 py-1.5 text-zinc-300 transition-all hover:bg-zinc-800">{t.reject}</button>
