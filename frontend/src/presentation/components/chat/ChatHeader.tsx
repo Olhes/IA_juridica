@@ -41,14 +41,14 @@ const i18n = {
   },
   quechua: {
     appName: 'IA Jurídica',
-    online:  'Sistema kachkan',
-    offline: 'Sistema millk\'aykun',
+    online:  'Sistema kaykan',
+    offline: 'Sistema mana kaykantsu',
     langES:  'Español',
     langQU:  'Quechua',
-    themeLight: 'Lliphlliq rikhuri',
-    themeDark:  'Tutayaq rikhuri',
+    themeLight: 'Akchi rikakuy',
+    themeDark:  'Tutayaq rikakuy',
     login: 'Yaykuy',
-    logout: 'Lluqsiy',
+    logout: 'Yarquy',
   },
 } as const;
 

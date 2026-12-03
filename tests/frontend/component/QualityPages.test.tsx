@@ -57,7 +57,7 @@ test('la página pública cambia a quechua y se recupera de un error con un rein
   await user.click(screen.getByRole('button', { name: 'Reintentar' }));
   expect(await screen.findByText('Medición preliminar', { selector: 'span' })).toBeVisible();
   await user.selectOptions(screen.getByLabelText('Idioma'), 'quechua');
-  expect(screen.getByRole('heading', { name: 'Asistentepa allin kaynin' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Asistentepa alli kaynin' })).toBeVisible();
   expect(screen.getByText('Ñawpaq tupuy')).toBeVisible();
   expect(screen.getByRole('region', { name: 'Derecho kutichiykuna' })).toBeVisible();
 });
@@ -135,5 +135,5 @@ test('un fallo del servidor ofrece reintentar y el panel existe en quechua', asy
   expect(await screen.findByText(/Aún no hay comparaciones/)).toBeVisible();
   expect(screen.getByText('No hay candidatos pendientes.')).toBeVisible();
   await user.selectOptions(screen.getByLabelText('Idioma'), 'quechua');
-  expect(screen.getByRole('heading', { name: 'Allin kay · kamachiq' })).toBeVisible();
+  expect(screen.getByRole('heading', { name: 'Alli kay · kamachiq' })).toBeVisible();
 });

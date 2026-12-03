@@ -55,15 +55,15 @@ const i18n = {
   quechua: {
     clearTitle: 'Rimayta pichay',
     clearLabel: 'Pichay',
-    stopTitle: 'Kutichiy sayaychiy',
+    stopTitle: 'Kutichiyta sayachiy',
     sendTitle: 'Tapukuyta kachamuy (↵)',
-    disclaimer: 'Kay orientacionqa mana reemplazanchu abogadopa yanapayninta. · Shift+↵ musuq siq\'i',
+    disclaimer: 'Kay orientacionqa mana rantintsu abogadopa yanapayninta. · Shift+↵ mushuq siqi',
     chips: [
-      { Icon: Shield,     label: 'Llakichikuyta willay',       query: '¿Imaynatataq llakichikuyta willaqman rini?' },
-      { Icon: Users,      label: 'Alimentosta mañakuy',        query: '¿Imaynatataq wawaykunapaq alimentosta mañakuy?' },
-      { Icon: Scale,      label: '¿Ima proteccionesta mañakuy?', query: '¿Qanpaq ima proteccionesta mañakuy atikuy?' },
-      { Icon: Landmark,   label: 'Willaypa puriy',             query: '¿Imaynatataq willaypa puriynin kachkan?' },
-      { Icon: HelpCircle, label: '¿Ima leykunam llampuyawanki?', query: '¿Ima leykunam llakichikuyta mana saqenanpaq kachkan?' },
+      { Icon: Shield,     label: 'Llakichikuyta willay',       query: '¿Imanawtaq llakichikuyta willaqman rii?' },
+      { Icon: Users,      label: 'Alimentosta mañakuy',        query: '¿Imanawtaq wawaakunapaq alimentosta mañakuy?' },
+      { Icon: Scale,      label: '¿Ima proteccionesta mañakuy?', query: '¿Qampaq ima proteccionesta mañakuyta atinki?' },
+      { Icon: Landmark,   label: 'Willaypa puriynin',          query: '¿Imanawtaq willaypa puriynin kaykan?' },
+      { Icon: HelpCircle, label: '¿Ima leykunam amachaman?',   query: '¿Ima leykunam llakichikuyta mana haqinanpaq kaykan?' },
     ],
   },
 } as const;
