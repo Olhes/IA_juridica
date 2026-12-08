@@ -1,10 +1,10 @@
 # IA Jurídica
 
 IA Jurídica es un asistente experimental de orientación legal en español y
-quechua. En la rama `v8`, busca fuentes en un corpus normativo versionado
-con **SAT-Graph**, genera respuestas con **Cohere** y presenta las citas
-recuperadas. El corpus y las conversaciones se guardan en **SurrealDB**.
-**Redis** apoya la caché y los límites de solicitudes.
+quechua. Busca fuentes en un corpus normativo versionado con **SAT-Graph**,
+genera respuestas con **Cohere** y presenta las citas recuperadas. El corpus
+y las conversaciones se guardan en **SurrealDB**. **Redis** apoya la caché y
+los límites de solicitudes.
 
 ## Arranque local
 
@@ -53,7 +53,9 @@ registra el documento y su evidencia antes de la revisión editorial.
 [Corpus e ingesta](KNOWLEDGE_GRAPH_SETUP.md) · [Editor de SAT-Graph](docs/SAT_CORPUS_EDITOR.md).
 
 La interfaz ofrece dictado en español, lectura en español mediante el
-navegador y síntesis de voz en quechua desde el backend para usuarios autenticados.
+navegador y síntesis de voz en quechua desde el backend (MMS-TTS) para
+usuarios autenticados. La traducción entre español y quechua se realiza
+mediante MyMemoryTranslator.
 
 La orientación es informativa. Para usar una cita en un trámite o proceso,
 consulta la fuente oficial y verifica su vigencia.
