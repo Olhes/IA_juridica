@@ -4,8 +4,10 @@ import asyncio
 import hashlib
 import re
 from importlib.util import find_spec
+import threading
 from typing import Any
 
+import httpx
 from loguru import logger
 
 from config.settings import settings
@@ -143,6 +145,8 @@ class TranslationService:
         self.config = LanguageConfig()
         self.translation_cache = {}
         self.google_translate_available = MYMEMORY_AVAILABLE
+        self._http_client: httpx.Client | None = None
+        self._http_lock = threading.Lock()
 
         TranslationService._initialized = True
         logger.info("✅ TranslationService inicializado (Singleton)")
@@ -224,8 +228,14 @@ class TranslationService:
                         return
                     except ValueError:
                         pass
-            for idx in batch_indices:
-                entries[idx][1] = await translate_single(entries[idx][1])
+            sem = asyncio.Semaphore(3)
+
+            async def _fallback_line(idx: int) -> tuple[int, str]:
+                async with sem:
+                    return idx, await translate_single(entries[idx][1])
+
+            for idx, translated_line in await asyncio.gather(*(_fallback_line(i) for i in batch_indices)):
+                entries[idx][1] = translated_line
 
         try:
             batch_indices: list[int] = []
@@ -359,28 +369,27 @@ class TranslationService:
             if current_segment:
                 segments.append(current_segment)
 
-            # Traducir cada segmento
-            translated_segments = []
-            loop = asyncio.get_event_loop()
+            # Traducir segmentos con concurrencia acotada (sin sleep secuencial)
+            loop = asyncio.get_running_loop()
+            sem = asyncio.Semaphore(3)
 
-            for segment in segments:
+            async def _run_segment(segment: str) -> str:
                 if not segment.strip():
-                    translated_segments.append(segment)
-                    continue
+                    return segment
+                async with sem:
+                    try:
+                        return await loop.run_in_executor(
+                            None,
+                            self._mymemory_translate_sync,
+                            segment,
+                            src_lang,
+                            tgt_lang,
+                        )
+                    except Exception as e:
+                        logger.warning("mymemory_segment_failed error={}", str(e))
+                        return segment
 
-                try:
-                    result = await loop.run_in_executor(
-                        None,
-                        self._mymemory_translate_sync,
-                        segment,
-                        src_lang,
-                        tgt_lang
-                    )
-                    translated_segments.append(result)
-                    await asyncio.sleep(0.2)  # Pequeña pausa para evitar rate limiting
-                except Exception as e:
-                    logger.warning("mymemory_segment_failed error={}", str(e))
-                    translated_segments.append(segment)
+            translated_segments = list(await asyncio.gather(*(_run_segment(s) for s in segments)))
 
             translated_text = '\n'.join(translated_segments)
 
@@ -418,12 +427,39 @@ class TranslationService:
                 "translated_text": text,
             }
 
+    def _get_http_client(self) -> httpx.Client:
+        client = getattr(self, "_http_client", None)
+        if client is not None and not client.is_closed:
+            return client
+        lock = getattr(self, "_http_lock", None)
+        if lock is None:
+            lock = threading.Lock()
+            self._http_lock = lock
+        with lock:
+            client = getattr(self, "_http_client", None)
+            if client is None or client.is_closed:
+                client = httpx.Client(
+                    timeout=12.0,
+                    limits=httpx.Limits(max_connections=6, max_keepalive_connections=4),
+                )
+                self._http_client = client
+            return client
+
     def _mymemory_translate_sync(self, text: str, src_lang: str, tgt_lang: str) -> str:
-        """Método síncrono para traducción MyMemory"""
+        """Método síncrono para traducción MyMemory reutilizando conexiones HTTP keep-alive."""
         try:
-            translator = MyMemoryTranslator(source=src_lang, target=tgt_lang)
-            result = translator.translate(text)
-            return result
+            response = self._get_http_client().get(
+                "https://api.mymemory.translated.net/get",
+                params={"q": text, "langpair": f"{src_lang}|{tgt_lang}"},
+            )
+            response.raise_for_status()
+            payload = response.json()
+            translated = (payload.get("responseData") or {}).get("translatedText")
+            if isinstance(translated, str) and translated.strip():
+                return translated
+            if MYMEMORY_AVAILABLE:
+                return MyMemoryTranslator(source=src_lang, target=tgt_lang).translate(text)
+            return text
         except Exception as e:
             logger.error("mymemory_sync_translate_failed error_type={}", type(e).__name__)
             return text

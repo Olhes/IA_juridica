@@ -11,6 +11,7 @@ describe('splitQuechuaTtsChunks', () => {
     const chunks = splitQuechuaTtsChunks(longAnswer, 180);
 
     expect(chunks.length).toBeGreaterThan(3);
+    expect(chunks[0].length).toBeLessThanOrEqual(85);
     for (const chunk of chunks) {
       expect(chunk.length).toBeGreaterThan(0);
       expect(chunk.length).toBeLessThanOrEqual(180);

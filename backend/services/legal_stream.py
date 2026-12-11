@@ -28,8 +28,8 @@ logger = logging.getLogger("ia_juridica.stream")
 
 
 def encode_event(event) -> str:
-    """Serializa un evento del contrato como una línea NDJSON."""
-    return json.dumps(jsonable_encoder(event.model_dump(exclude_none=True)), ensure_ascii=False) + "\n"
+    """Serializa un evento del contrato como una línea NDJSON sin re-codificar el payload."""
+    return json.dumps(event.model_dump(mode="json", exclude_none=True), ensure_ascii=False) + "\n"
 
 
 def error_code_for(error) -> str:

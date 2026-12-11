@@ -16,18 +16,12 @@ export function useSpeechToText(onFinalText: (text: string) => void, onEnd?: () 
     typeof window !== 'undefined' &&
     !!((window as any).SpeechRecognition || (window as any).webkitSpeechRecognition);
 
-  console.log('[useSpeechToText] supported:', supported);
-  console.log('[useSpeechToText] SpeechRecognition:', typeof window !== 'undefined' ? (window as any).SpeechRecognition : 'N/A');
-  console.log('[useSpeechToText] webkitSpeechRecognition:', typeof window !== 'undefined' ? (window as any).webkitSpeechRecognition : 'N/A');
-
   const start = useCallback(() => {
-    console.log('[useSpeechToText] start() called');
     if (!supported) {
       alert('Tu navegador no soporta voz. Usa Chrome o Edge.');
       return;
     }
     const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    console.log('[useSpeechToText] Creating SpeechRecognition instance');
     const rec = new SR();
     rec.lang = VOICE_LANG;
     rec.interimResults = true;
@@ -45,7 +39,6 @@ export function useSpeechToText(onFinalText: (text: string) => void, onEnd?: () 
       if (finalText) callbackRef.current(finalText.trim());
     };
     rec.onend = () => {
-      console.log('[useSpeechToText] onend');
       setListening(false);
       setInterim('');
       onEndRef.current?.();
@@ -57,7 +50,6 @@ export function useSpeechToText(onFinalText: (text: string) => void, onEnd?: () 
     };
 
     recRef.current = rec;
-    console.log('[useSpeechToText] Starting recognition');
     rec.start();
     setListening(true);
   }, [supported]);
@@ -122,16 +114,19 @@ export function useTextToSpeech() {
 }
 
 /* ───────── TEXTO → VOZ PARA QUECHUA (MMS-TTS PROGRESIVO) ───────── */
+const QUECHUA_TTS_FIRST_CHUNK_CHARS = 85;
 const QUECHUA_TTS_MAX_CHUNK_CHARS = 180;
 const QUECHUA_TTS_CACHE_MAX = 32;
 
 export function splitQuechuaTtsChunks(
   rawText: string,
   maxChars: number = QUECHUA_TTS_MAX_CHUNK_CHARS,
+  firstChunkMaxChars: number = QUECHUA_TTS_FIRST_CHUNK_CHARS,
 ): string[] {
   const cleaned = limpiarTexto(rawText);
   if (!cleaned) return [];
-  if (cleaned.length <= maxChars) return [cleaned];
+  const firstLimit = Math.max(1, Math.min(firstChunkMaxChars, maxChars));
+  if (cleaned.length <= firstLimit) return [cleaned];
 
   const sentences = cleaned
     .split(/(?<=[.!?;:])\s+/)
@@ -140,6 +135,7 @@ export function splitQuechuaTtsChunks(
 
   const chunks: string[] = [];
   let current = '';
+  const activeLimit = () => (chunks.length === 0 ? firstLimit : maxChars);
 
   const flush = () => {
     if (current) {
@@ -149,8 +145,9 @@ export function splitQuechuaTtsChunks(
   };
 
   for (const sentence of sentences) {
-    if (sentence.length <= maxChars) {
-      if (current && current.length + 1 + sentence.length <= maxChars) {
+    const limit = activeLimit();
+    if (sentence.length <= limit) {
+      if (current && current.length + 1 + sentence.length <= limit) {
         current = `${current} ${sentence}`;
       } else {
         flush();
@@ -161,12 +158,13 @@ export function splitQuechuaTtsChunks(
 
     flush();
     for (const word of sentence.split(/\s+/)) {
-      if (word.length > maxChars) {
+      const wordLimit = activeLimit();
+      if (word.length > wordLimit) {
         flush();
-        for (let i = 0; i < word.length; i += maxChars) {
-          chunks.push(word.slice(i, i + maxChars));
+        for (let i = 0; i < word.length; i += activeLimit()) {
+          chunks.push(word.slice(i, i + activeLimit()));
         }
-      } else if (current && current.length + 1 + word.length <= maxChars) {
+      } else if (current && current.length + 1 + word.length <= wordLimit) {
         current = `${current} ${word}`;
       } else {
         flush();

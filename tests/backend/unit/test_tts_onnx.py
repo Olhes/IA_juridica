@@ -167,3 +167,42 @@ async def test_tts_service_onnx_loads_directly_from_bytes_without_tmp_file_by_de
     assert audio is not None and audio[:4] == b"RIFF"
     assert received["model_input"] == b"in-memory-onnx"
     assert received["enable_cpu_mem_arena"] is False
+
+
+@pytest.mark.asyncio
+async def test_tts_service_reads_and_writes_redis_cache_across_restarts(monkeypatch):
+    import base64
+    from database.redis_adapter import redis_adapter
+
+    fake_store: dict[str, str] = {}
+
+    class FakeRedisClient:
+        async def get(self, key: str):
+            return fake_store.get(key)
+
+        async def setex(self, key: str, ttl: int, value: str):
+            fake_store[key] = value
+            return True
+
+    monkeypatch.setattr(redis_adapter, "client", FakeRedisClient())
+    monkeypatch.setattr(TTSService, "_instance", None)
+    monkeypatch.setattr(TTSService, "_initialized", False)
+
+    service = object.__new__(TTSService)
+    service.mms_available = True
+    service._onnx_enabled = True
+    service.mms_model = None
+    service._wav_cache = __import__("collections").OrderedDict()
+    service._wav_cache_lock = __import__("threading").Lock()
+
+    wav_fixture = b"RIFF\x24\x00\x00\x00WAVEfmt " + b"\x00" * 32
+    key = service._redis_cache_key(service.normalize_text_for_tts("Alli punchaw", language="qu"))
+    fake_store[key] = base64.b64encode(wav_fixture).decode("ascii")
+
+    # Redis hit bypasses ONNX session initialization completely.
+    def should_not_run(_text: str) -> bytes:
+        raise AssertionError("ONNX should not run on Redis cache hit")
+
+    service._synthesize_onnx_sync = should_not_run
+    audio = await service.synthesize_quechua("Alli punchaw")
+    assert audio == wav_fixture

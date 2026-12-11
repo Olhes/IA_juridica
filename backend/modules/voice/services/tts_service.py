@@ -6,6 +6,7 @@ Soporta dos backends sin acoplarse al proveedor cloud:
    exportado desde `ObjectStore` (local o GCS) en contenedores slim como Cloud Run.
 """
 import asyncio
+import base64
 from collections import OrderedDict
 import hashlib
 from io import BytesIO
@@ -26,6 +27,24 @@ _ONNX_MODEL_PREFIX = "models/mms-tts-quz"
 _ONNX_MAX_CHUNK_CHARS = 220
 _ONNX_PAUSE_SECONDS = 0.18
 _WAV_CACHE_MAX_ITEMS = 64
+_REDIS_TTS_TTL_SECONDS = 7 * 86400
+_REDIS_TTS_MAX_BYTES = 600 * 1024
+
+
+def _default_onnx_intra_op_threads() -> int:
+    """Respeta la cuota real de vCPU en contenedores (evita contención de 2 hilos en 1 vCPU)."""
+    override = os.getenv("TTS_ONNX_INTRA_OP_THREADS", "").strip()
+    if override.isdigit() and int(override) >= 1:
+        return int(override)
+    try:
+        cpu_max = Path("/sys/fs/cgroup/cpu.max").read_text(encoding="utf-8").strip().split()
+        if len(cpu_max) == 2 and cpu_max[0] != "max":
+            quota, period = int(cpu_max[0]), int(cpu_max[1])
+            if period > 0 and quota <= period:
+                return 1
+    except OSError:
+        pass
+    return max(1, min(2, os.cpu_count() or 1))
 
 
 def _chunk_tts_text(text: str, max_chars: int = _ONNX_MAX_CHUNK_CHARS) -> list[str]:
@@ -183,7 +202,7 @@ class TTSService:
             opts = ort.SessionOptions()
             if hasattr(ort, "GraphOptimizationLevel"):
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
-            opts.intra_op_num_threads = max(1, min(2, os.cpu_count() or 1))
+            opts.intra_op_num_threads = _default_onnx_intra_op_threads()
             opts.inter_op_num_threads = 1
             opts.enable_cpu_mem_arena = False
 
@@ -291,6 +310,42 @@ class TTSService:
             while len(self._wav_cache) > _WAV_CACHE_MAX_ITEMS:
                 self._wav_cache.popitem(last=False)
 
+    def _redis_cache_key(self, normalized_text: str) -> str:
+        digest = hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
+        return f"dikaria:tts:qu:v1:{digest}"
+
+    async def _redis_cache_get(self, normalized_text: str) -> Optional[bytes]:
+        try:
+            from database.redis_adapter import redis_adapter
+
+            client = getattr(redis_adapter, "client", None)
+            if client is None:
+                return None
+            encoded = await client.get(self._redis_cache_key(normalized_text))
+            if not encoded or not isinstance(encoded, str):
+                return None
+            wav_bytes = base64.b64decode(encoded.encode("ascii"))
+            if wav_bytes[:4] == b"RIFF":
+                self._cache_put(normalized_text, wav_bytes)
+                return wav_bytes
+            return None
+        except Exception:
+            return None
+
+    async def _redis_cache_put(self, normalized_text: str, wav_bytes: bytes) -> None:
+        if len(wav_bytes) > _REDIS_TTS_MAX_BYTES:
+            return
+        try:
+            from database.redis_adapter import redis_adapter
+
+            client = getattr(redis_adapter, "client", None)
+            if client is None:
+                return
+            encoded = base64.b64encode(wav_bytes).decode("ascii")
+            await client.setex(self._redis_cache_key(normalized_text), _REDIS_TTS_TTL_SECONDS, encoded)
+        except Exception:
+            return
+
     def _synthesize_onnx_sync(self, normalized_text: str) -> bytes:
         import numpy as np
 
@@ -337,7 +392,16 @@ class TTSService:
             loop = asyncio.get_running_loop()
 
             if getattr(self, "_onnx_enabled", False) and getattr(self, "mms_model", None) is None:
-                return await loop.run_in_executor(None, self._synthesize_onnx_sync, normalized_text)
+                cached = self._cache_get(normalized_text)
+                if cached is not None:
+                    return cached
+                redis_cached = await self._redis_cache_get(normalized_text)
+                if redis_cached is not None:
+                    return redis_cached
+                wav_bytes = await loop.run_in_executor(None, self._synthesize_onnx_sync, normalized_text)
+                if wav_bytes:
+                    await self._redis_cache_put(normalized_text, wav_bytes)
+                return wav_bytes
 
             inputs = self.mms_tokenizer(normalized_text, return_tensors="pt")
 
