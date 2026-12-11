@@ -71,12 +71,15 @@ async def test_tts_service_onnx_fallback_loads_from_object_store_and_synthesizes
 
     class FakeSessionOptions:
         intra_op_num_threads = 1
+        inter_op_num_threads = 1
+        enable_cpu_mem_arena = True
 
     class FakeInferenceSession:
         run_calls = 0
 
         def __init__(self, path, sess_options=None, providers=None):
             assert Path(path).read_bytes() == b"fake-onnx"
+            assert sess_options is not None and sess_options.enable_cpu_mem_arena is False
             self.providers = providers
 
         def run(self, output_names, inputs):
@@ -116,3 +119,51 @@ async def test_tts_service_onnx_fallback_loads_from_object_store_and_synthesizes
     cached_audio = await service.synthesize_quechua("Alli")
     assert cached_audio == audio
     assert FakeInferenceSession.run_calls == calls_before
+
+
+@pytest.mark.asyncio
+async def test_tts_service_onnx_loads_directly_from_bytes_without_tmp_file_by_default(tmp_path: Path, monkeypatch):
+    store_root = tmp_path / "store"
+    store = LocalObjectStore(store_root)
+    store.put_bytes("models/mms-tts-quz/mms_tts_quz.onnx", b"in-memory-onnx")
+    store.put_bytes("models/mms-tts-quz/vocab.json", json.dumps({"a": 0, "l": 15, "i": 3, " ": 36}).encode())
+    store.put_bytes("models/mms-tts-quz/meta.json", json.dumps({"sampling_rate": 16000, "add_blank": True}).encode())
+
+    monkeypatch.setenv("OBJECT_STORAGE_BACKEND", "local")
+    monkeypatch.setenv("OBJECT_STORAGE_LOCAL_DIR", str(store_root))
+    monkeypatch.delenv("TTS_ONNX_CACHE_DIR", raising=False)
+
+    received: dict[str, object] = {}
+
+    class FakeSessionOptions:
+        intra_op_num_threads = 1
+        inter_op_num_threads = 1
+        enable_cpu_mem_arena = True
+
+    class FakeInferenceSession:
+        def __init__(self, model_input, sess_options=None, providers=None):
+            received["model_input"] = model_input
+            received["enable_cpu_mem_arena"] = getattr(sess_options, "enable_cpu_mem_arena", None)
+
+        def run(self, output_names, inputs):
+            return [np.full((1, 400), 0.1, dtype=np.float32)]
+
+    fake_ort = SimpleNamespace(SessionOptions=FakeSessionOptions, InferenceSession=FakeInferenceSession)
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+
+    real_import = builtins.__import__
+
+    def no_torch_import(name, *args, **kwargs):
+        if name in {"torch", "transformers"}:
+            raise ImportError(f"no {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_torch_import)
+    monkeypatch.setattr(TTSService, "_instance", None)
+    monkeypatch.setattr(TTSService, "_initialized", False)
+
+    service = TTSService()
+    audio = await service.synthesize_quechua("Alli")
+    assert audio is not None and audio[:4] == b"RIFF"
+    assert received["model_input"] == b"in-memory-onnx"
+    assert received["enable_cpu_mem_arena"] is False

@@ -14,7 +14,6 @@ import logging
 import os
 from pathlib import Path
 import re
-import tempfile
 import threading
 from typing import Optional
 
@@ -137,9 +136,8 @@ class TTSService:
         self._onnx_lock = threading.Lock()
         self._wav_cache: OrderedDict[str, bytes] = OrderedDict()
         self._wav_cache_lock = threading.Lock()
-        self._onnx_cache_dir = Path(
-            os.getenv("TTS_ONNX_CACHE_DIR", str(Path(tempfile.gettempdir()) / "dikaria-mms-tts-quz"))
-        )
+        cache_dir_env = os.getenv("TTS_ONNX_CACHE_DIR", "").strip()
+        self._onnx_cache_dir: Optional[Path] = Path(cache_dir_env) if cache_dir_env else None
         self._onnx_prefix = os.getenv("TTS_ONNX_MODEL_PREFIX", _ONNX_MODEL_PREFIX).strip("/")
 
         # 1. Backend local PyTorch/Transformers (dev / VM completa)
@@ -182,40 +180,59 @@ class TTSService:
             import onnxruntime as ort
             from storage.object_store import build_object_store
 
-            self._onnx_cache_dir.mkdir(parents=True, exist_ok=True)
-            model_file = self._onnx_cache_dir / "mms_tts_quz.onnx"
-            vocab_file = self._onnx_cache_dir / "vocab.json"
-            meta_file = self._onnx_cache_dir / "meta.json"
-
-            if not (model_file.is_file() and vocab_file.is_file() and meta_file.is_file()):
-                store = build_object_store()
-                for target, name in (
-                    (model_file, "mms_tts_quz.onnx"),
-                    (vocab_file, "vocab.json"),
-                    (meta_file, "meta.json"),
-                ):
-                    if not target.is_file():
-                        data = store.get_bytes(f"{self._onnx_prefix}/{name}")
-                        tmp = target.with_suffix(".tmp")
-                        tmp.write_bytes(data)
-                        os.replace(tmp, target)
-
-            self._onnx_vocab = json.loads(vocab_file.read_text(encoding="utf-8"))
-            meta = json.loads(meta_file.read_text(encoding="utf-8"))
-            self._onnx_sampling_rate = int(meta.get("sampling_rate", 16000))
-            self._onnx_add_blank = bool(meta.get("add_blank", True))
-
             opts = ort.SessionOptions()
             if hasattr(ort, "GraphOptimizationLevel"):
                 opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             opts.intra_op_num_threads = max(1, min(2, os.cpu_count() or 1))
             opts.inter_op_num_threads = 1
-            self._onnx_session = ort.InferenceSession(
-                str(model_file),
-                sess_options=opts,
-                providers=["CPUExecutionProvider"],
-            )
-            logger.info("MMS-TTS ONNX cargado desde %s", model_file)
+            opts.enable_cpu_mem_arena = False
+
+            if self._onnx_cache_dir is not None:
+                self._onnx_cache_dir.mkdir(parents=True, exist_ok=True)
+                model_file = self._onnx_cache_dir / "mms_tts_quz.onnx"
+                vocab_file = self._onnx_cache_dir / "vocab.json"
+                meta_file = self._onnx_cache_dir / "meta.json"
+
+                if not (model_file.is_file() and vocab_file.is_file() and meta_file.is_file()):
+                    store = build_object_store()
+                    for target, name in (
+                        (model_file, "mms_tts_quz.onnx"),
+                        (vocab_file, "vocab.json"),
+                        (meta_file, "meta.json"),
+                    ):
+                        if not target.is_file():
+                            data = store.get_bytes(f"{self._onnx_prefix}/{name}")
+                            tmp = target.with_suffix(".tmp")
+                            tmp.write_bytes(data)
+                            os.replace(tmp, target)
+
+                self._onnx_vocab = json.loads(vocab_file.read_text(encoding="utf-8"))
+                meta = json.loads(meta_file.read_text(encoding="utf-8"))
+                self._onnx_sampling_rate = int(meta.get("sampling_rate", 16000))
+                self._onnx_add_blank = bool(meta.get("add_blank", True))
+                self._onnx_session = ort.InferenceSession(
+                    str(model_file),
+                    sess_options=opts,
+                    providers=["CPUExecutionProvider"],
+                )
+                logger.info("MMS-TTS ONNX cargado desde %s", model_file)
+                return
+
+            store = build_object_store()
+            self._onnx_vocab = json.loads(store.get_bytes(f"{self._onnx_prefix}/vocab.json").decode("utf-8"))
+            meta = json.loads(store.get_bytes(f"{self._onnx_prefix}/meta.json").decode("utf-8"))
+            self._onnx_sampling_rate = int(meta.get("sampling_rate", 16000))
+            self._onnx_add_blank = bool(meta.get("add_blank", True))
+            model_bytes = store.get_bytes(f"{self._onnx_prefix}/mms_tts_quz.onnx")
+            try:
+                self._onnx_session = ort.InferenceSession(
+                    model_bytes,
+                    sess_options=opts,
+                    providers=["CPUExecutionProvider"],
+                )
+            finally:
+                del model_bytes
+            logger.info("MMS-TTS ONNX cargado directamente en memoria desde %s", self._onnx_prefix)
 
     def normalize_text_for_tts(self, text: str, language: str = "es") -> str:
         """
