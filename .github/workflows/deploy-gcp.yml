@@ -41,6 +41,9 @@ jobs:
           workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
           service_account: ${{ vars.GCP_DEPLOY_SA }}
 
+      - name: Configurar gcloud CLI
+        uses: google-github-actions/setup-gcloud@v2
+
       - name: Configurar Docker para Artifact Registry
         run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
 
@@ -53,6 +56,8 @@ jobs:
           file: deploy/gcp/Dockerfile.cloudrun
           platforms: linux/amd64
           push: true
+          provenance: false
+          sbom: false
           tags: |
             ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:latest
             ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
@@ -60,6 +65,7 @@ jobs:
           cache-to: type=gha,mode=max
 
       - name: Desplegar en Cloud Run (Direct VPC Egress + escala a cero)
+        id: deploy
         uses: google-github-actions/deploy-cloudrun@v2
         with:
           service: ${{ env.SERVICE_NAME }}
@@ -78,6 +84,4 @@ jobs:
             --allow-unauthenticated
 
       - name: Verificar /health en producción
-        run: |
-          URL=$(gcloud run services describe ${{ env.SERVICE_NAME }} --region=${{ env.GCP_REGION }} --project=${{ env.GCP_PROJECT_ID }} --format='value(status.url)')
-          curl -fsS --retry 3 --retry-delay 5 "${URL}/health"
+        run: curl -fsS --retry 3 --retry-delay 5 "${{ steps.deploy.outputs.url }}/health"
