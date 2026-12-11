@@ -50,7 +50,7 @@ if ($Target -eq "api") {
     Write-Host "  docker build -f deploy/gcp/Dockerfile.cloudrun -t $Image ."
     Write-Host "  docker push $Image"
     Write-Host "Deploy scale-to-zero Cloud Run Service with Direct VPC Egress ($0 connector fee) to dikaria-vps (10.10.0.2):"
-    Write-Host "  gcloud run deploy dikaria-api --image=$Image --region=$Region --service-account=$RuntimeSa --network=dikaria-vpc --subnet=dikaria-us-east1 --vpc-egress=private-ranges-only --min-instances=0 --max-instances=2 --memory=512Mi --cpu=1 --concurrency=20 --set-env-vars=ENVIRONMENT=production,DOCUMENT_PROCESSOR_BACKEND=disabled,OBJECT_STORAGE_BACKEND=gcs,OBJECT_STORAGE_BUCKET=$Bucket,SURREAL_URL=ws://10.10.0.2:8000/rpc,SURREAL_USER=root,CORS_ORIGINS=$CorsOrigins --set-secrets=SURREAL_PASSWORD=dikaria-surreal-password:latest,REDIS_PASSWORD=dikaria-redis-password:latest --project=$ProjectId"
+    Write-Host "  gcloud run deploy dikaria-api --image=$Image --region=$Region --service-account=$RuntimeSa --network=dikaria-vpc --subnet=dikaria-us-east1 --vpc-egress=private-ranges-only --min-instances=0 --max-instances=2 --memory=1Gi --cpu=1 --concurrency=20 --set-env-vars=ENVIRONMENT=production,DOCUMENT_PROCESSOR_BACKEND=disabled,OBJECT_STORAGE_BACKEND=gcs,OBJECT_STORAGE_BUCKET=$Bucket,SURREAL_URL=ws://10.10.0.2:8000/rpc,SURREAL_USER=root,CORS_ORIGINS=$CorsOrigins --set-secrets=SURREAL_PASSWORD=dikaria-surreal-password:latest,REDIS_PASSWORD=dikaria-redis-password:latest --project=$ProjectId"
     Write-Host "Rollback to previous revision:"
     Write-Host "  gcloud run services update-traffic dikaria-api --to-revisions=<PREVIOUS_REVISION>=100 --region=$Region --project=$ProjectId"
 }

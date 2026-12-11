@@ -2,7 +2,10 @@
   "rule": [
     {
       "action": { "type": "Delete" },
-      "condition": { "age": 14 }
+      "condition": {
+        "age": 14,
+        "matchesPrefix": ["surreal-"]
+      }
     }
   ]
 }

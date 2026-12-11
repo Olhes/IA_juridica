@@ -1,0 +1,99 @@
+"""Unit tests for the portable ONNX Runtime Quechua TTS backend."""
+
+from __future__ import annotations
+
+import builtins
+import io
+import json
+import sys
+from pathlib import Path
+from types import SimpleNamespace
+import wave
+
+import numpy as np
+import pytest
+
+from modules.voice.services.tts_service import (
+    TTSService,
+    _encode_wav_bytes,
+    _tokenize_mms_vocab,
+)
+from storage.object_store import LocalObjectStore
+
+
+def test_tokenize_mms_vocab_interleaves_blanks_and_filters_unknowns():
+    vocab = {"a": 0, "r": 14, "i": 3, " ": 36}
+    assert _tokenize_mms_vocab("Ari!", vocab, add_blank=True) == [0, 0, 0, 14, 0, 3, 0]
+    assert _tokenize_mms_vocab("???", vocab, add_blank=True) == [0, 36, 0]
+    assert _tokenize_mms_vocab("ri", vocab, add_blank=False) == [14, 3]
+
+
+def test_encode_wav_bytes_produces_valid_pcm16_wav_without_soundfile(monkeypatch):
+    real_import = builtins.__import__
+
+    def fake_import(name, *args, **kwargs):
+        if name == "soundfile":
+            raise ImportError("soundfile not installed")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", fake_import)
+    wav_bytes = _encode_wav_bytes(np.zeros(1600, dtype=np.float32), sampling_rate=16000)
+
+    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
+        assert wf.getnchannels() == 1
+        assert wf.getframerate() == 16000
+        assert wf.getsampwidth() == 2
+        assert wf.getnframes() == 1600
+
+
+@pytest.mark.asyncio
+async def test_tts_service_onnx_fallback_loads_from_object_store_and_synthesizes(tmp_path: Path, monkeypatch):
+    store_root = tmp_path / "store"
+    cache_dir = tmp_path / "cache"
+    store = LocalObjectStore(store_root)
+    store.put_bytes("models/mms-tts-quz/mms_tts_quz.onnx", b"fake-onnx")
+    store.put_bytes("models/mms-tts-quz/vocab.json", json.dumps({"a": 0, "l": 15, "i": 3, " ": 36}).encode())
+    store.put_bytes("models/mms-tts-quz/meta.json", json.dumps({"sampling_rate": 16000, "add_blank": True}).encode())
+
+    monkeypatch.setenv("OBJECT_STORAGE_BACKEND", "local")
+    monkeypatch.setenv("OBJECT_STORAGE_LOCAL_DIR", str(store_root))
+    monkeypatch.setenv("TTS_ONNX_CACHE_DIR", str(cache_dir))
+
+    class FakeSessionOptions:
+        intra_op_num_threads = 1
+
+    class FakeInferenceSession:
+        def __init__(self, path, sess_options=None, providers=None):
+            assert Path(path).read_bytes() == b"fake-onnx"
+            self.providers = providers
+
+        def run(self, output_names, inputs):
+            assert inputs["input_ids"].dtype == np.int64
+            assert inputs["attention_mask"].shape == inputs["input_ids"].shape
+            return [np.full((1, 800), 0.1, dtype=np.float32)]
+
+    fake_ort = SimpleNamespace(SessionOptions=FakeSessionOptions, InferenceSession=FakeInferenceSession)
+    monkeypatch.setitem(sys.modules, "onnxruntime", fake_ort)
+
+    real_import = builtins.__import__
+
+    def no_torch_import(name, *args, **kwargs):
+        if name in {"torch", "transformers"}:
+            raise ImportError(f"no {name}")
+        return real_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", no_torch_import)
+    monkeypatch.setattr(TTSService, "_instance", None)
+    monkeypatch.setattr(TTSService, "_initialized", False)
+
+    service = TTSService()
+    assert service.is_available("qu") is True
+    assert service._onnx_enabled is True
+    assert service.mms_model is None
+
+    audio = await service.synthesize_quechua("Alli")
+    assert audio is not None
+    assert audio[:4] == b"RIFF"
+    with wave.open(io.BytesIO(audio), "rb") as wf:
+        assert wf.getframerate() == 16000
+        assert wf.getnframes() == 800

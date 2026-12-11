@@ -72,7 +72,7 @@ jobs:
             --vpc-egress=private-ranges-only
             --min-instances=0
             --max-instances=2
-            --memory=512Mi
+            --memory=1Gi
             --cpu=1
             --concurrency=20
             --allow-unauthenticated
