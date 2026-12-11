@@ -6,6 +6,8 @@ Soporta dos backends sin acoplarse al proveedor cloud:
    exportado desde `ObjectStore` (local o GCS) en contenedores slim como Cloud Run.
 """
 import asyncio
+from collections import OrderedDict
+import hashlib
 from io import BytesIO
 import json
 import logging
@@ -22,6 +24,56 @@ logger = logging.getLogger("ia_juridica.tts")
 _MARKDOWN = MarkdownIt("commonmark")
 _QUECHUA_DIGITS = ("ch'usaq", "huk", "iskay", "kimsa", "tawa", "pichqa", "suqta", "qanchis", "pusaq", "isqun")
 _ONNX_MODEL_PREFIX = "models/mms-tts-quz"
+_ONNX_MAX_CHUNK_CHARS = 220
+_ONNX_PAUSE_SECONDS = 0.18
+_WAV_CACHE_MAX_ITEMS = 64
+
+
+def _chunk_tts_text(text: str, max_chars: int = _ONNX_MAX_CHUNK_CHARS) -> list[str]:
+    """Divide texto largo por oraciones/palabras para evitar picos O(L^2) de RAM en VITS."""
+    cleaned = text.strip()
+    if not cleaned:
+        return []
+    if len(cleaned) <= max_chars:
+        return [cleaned]
+
+    chunks: list[str] = []
+    sentences = [s.strip() for s in re.split(r"(?<=[.!?;:])\s+", cleaned) if s.strip()]
+    current = ""
+    for sentence in sentences:
+        if len(sentence) <= max_chars:
+            if current and len(current) + 1 + len(sentence) <= max_chars:
+                current = f"{current} {sentence}"
+            else:
+                if current:
+                    chunks.append(current)
+                current = sentence
+            continue
+
+        if current:
+            chunks.append(current)
+            current = ""
+        words = sentence.split()
+        part = ""
+        for word in words:
+            if len(word) > max_chars:
+                if part:
+                    chunks.append(part)
+                    part = ""
+                for i in range(0, len(word), max_chars):
+                    chunks.append(word[i : i + max_chars])
+            elif part and len(part) + 1 + len(word) <= max_chars:
+                part = f"{part} {word}"
+            else:
+                if part:
+                    chunks.append(part)
+                part = word
+        if part:
+            chunks.append(part)
+
+    if current:
+        chunks.append(current)
+    return chunks
 
 
 def _tokenize_mms_vocab(text: str, vocab: dict[str, int], *, add_blank: bool = True) -> list[int]:
@@ -83,6 +135,8 @@ class TTSService:
         self._onnx_sampling_rate = 16000
         self._onnx_add_blank = True
         self._onnx_lock = threading.Lock()
+        self._wav_cache: OrderedDict[str, bytes] = OrderedDict()
+        self._wav_cache_lock = threading.Lock()
         self._onnx_cache_dir = Path(
             os.getenv("TTS_ONNX_CACHE_DIR", str(Path(tempfile.gettempdir()) / "dikaria-mms-tts-quz"))
         )
@@ -152,7 +206,10 @@ class TTSService:
             self._onnx_add_blank = bool(meta.get("add_blank", True))
 
             opts = ort.SessionOptions()
+            if hasattr(ort, "GraphOptimizationLevel"):
+                opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
             opts.intra_op_num_threads = max(1, min(2, os.cpu_count() or 1))
+            opts.inter_op_num_threads = 1
             self._onnx_session = ort.InferenceSession(
                 str(model_file),
                 sess_options=opts,
@@ -201,18 +258,52 @@ class TTSService:
             text,
         )
 
+    def _cache_get(self, normalized_text: str) -> Optional[bytes]:
+        key = hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
+        with self._wav_cache_lock:
+            cached = self._wav_cache.get(key)
+            if cached is not None:
+                self._wav_cache.move_to_end(key)
+            return cached
+
+    def _cache_put(self, normalized_text: str, wav_bytes: bytes) -> None:
+        key = hashlib.sha256(normalized_text.encode("utf-8")).hexdigest()
+        with self._wav_cache_lock:
+            self._wav_cache[key] = wav_bytes
+            self._wav_cache.move_to_end(key)
+            while len(self._wav_cache) > _WAV_CACHE_MAX_ITEMS:
+                self._wav_cache.popitem(last=False)
+
     def _synthesize_onnx_sync(self, normalized_text: str) -> bytes:
         import numpy as np
 
+        cached = self._cache_get(normalized_text)
+        if cached is not None:
+            return cached
+
         self._ensure_onnx_session()
-        ids = _tokenize_mms_vocab(normalized_text, self._onnx_vocab, add_blank=self._onnx_add_blank)
-        input_ids = np.array([ids], dtype=np.int64)
-        attention_mask = np.ones_like(input_ids, dtype=np.int64)
-        waveform = self._onnx_session.run(
-            None,
-            {"input_ids": input_ids, "attention_mask": attention_mask},
-        )[0]
-        return _encode_wav_bytes(waveform, self._onnx_sampling_rate)
+        chunks = _chunk_tts_text(normalized_text)
+        if not chunks:
+            return _encode_wav_bytes(np.zeros(1, dtype=np.float32), self._onnx_sampling_rate)
+
+        pause = np.zeros(int(self._onnx_sampling_rate * _ONNX_PAUSE_SECONDS), dtype=np.float32)
+        segments: list[np.ndarray] = []
+        for idx, chunk in enumerate(chunks):
+            ids = _tokenize_mms_vocab(chunk, self._onnx_vocab, add_blank=self._onnx_add_blank)
+            input_ids = np.array([ids], dtype=np.int64)
+            attention_mask = np.ones_like(input_ids, dtype=np.int64)
+            waveform = self._onnx_session.run(
+                None,
+                {"input_ids": input_ids, "attention_mask": attention_mask},
+            )[0]
+            segments.append(np.asarray(waveform, dtype=np.float32).squeeze())
+            if idx < len(chunks) - 1:
+                segments.append(pause)
+
+        combined = np.concatenate(segments) if len(segments) > 1 else segments[0]
+        wav_bytes = _encode_wav_bytes(combined, self._onnx_sampling_rate)
+        self._cache_put(normalized_text, wav_bytes)
+        return wav_bytes
 
     async def synthesize_quechua(self, text: str) -> Optional[bytes]:
         """

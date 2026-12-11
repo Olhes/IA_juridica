@@ -15,10 +15,20 @@ import pytest
 
 from modules.voice.services.tts_service import (
     TTSService,
+    _chunk_tts_text,
     _encode_wav_bytes,
     _tokenize_mms_vocab,
 )
 from storage.object_store import LocalObjectStore
+
+
+def test_chunk_tts_text_bounds_long_legal_responses():
+    long_text = " ".join(
+        f"Ley 30364 nisqapiqa wawakunapa derechonmanta qillqasqam kachkan {i}." for i in range(40)
+    )
+    chunks = _chunk_tts_text(long_text, max_chars=220)
+    assert len(chunks) > 5
+    assert all(1 <= len(c) <= 220 for c in chunks)
 
 
 def test_tokenize_mms_vocab_interleaves_blanks_and_filters_unknowns():
@@ -63,11 +73,14 @@ async def test_tts_service_onnx_fallback_loads_from_object_store_and_synthesizes
         intra_op_num_threads = 1
 
     class FakeInferenceSession:
+        run_calls = 0
+
         def __init__(self, path, sess_options=None, providers=None):
             assert Path(path).read_bytes() == b"fake-onnx"
             self.providers = providers
 
         def run(self, output_names, inputs):
+            FakeInferenceSession.run_calls += 1
             assert inputs["input_ids"].dtype == np.int64
             assert inputs["attention_mask"].shape == inputs["input_ids"].shape
             return [np.full((1, 800), 0.1, dtype=np.float32)]
@@ -97,3 +110,9 @@ async def test_tts_service_onnx_fallback_loads_from_object_store_and_synthesizes
     with wave.open(io.BytesIO(audio), "rb") as wf:
         assert wf.getframerate() == 16000
         assert wf.getnframes() == 800
+
+    # Second identical call hits the bounded LRU cache without invoking ONNX again.
+    calls_before = FakeInferenceSession.run_calls
+    cached_audio = await service.synthesize_quechua("Alli")
+    assert cached_audio == audio
+    assert FakeInferenceSession.run_calls == calls_before
