@@ -290,11 +290,6 @@ async def upload_document(
                 server_name,
             )
 
-        if legacy_write and hasattr(runtime.app.state, "response_validator"):
-            runtime.app.state.response_validator.cross_checker.update_documents(
-                runtime.app.state.rag_engine.documents
-            )
-
         return {
             "success": True,
             "filename": server_name,

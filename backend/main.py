@@ -205,20 +205,8 @@ async def lifespan(app_instance: FastAPI):
         app_instance.state.legal_agent = LegalAgent()
         app_instance.state.context_engineer = ContextEngineer()
 
-        validation_config = ValidationConfig(
-            hallucination_threshold=settings.EVALUATION_THRESHOLD,
-            cross_check_threshold=0.55,
-            min_confidence_score=0.30,
-            max_self_correction_retries=2,
-            enable_cross_check=True,
-            enable_self_correction=True,
-            enable_cultural_validation=True,
-        )
         app_instance.state.response_validator = ResponseValidator(
-            rag_engine=app_instance.state.query_retriever,
-            cohere_client=app_instance.state.legal_agent.cohere_client,
-            context_engineer=app_instance.state.context_engineer,
-            config=validation_config,
+            config=ValidationConfig(mode="epistemic_only")
         )
         app_instance.state.llm_optimizer = LLMOptimizer(
             cache_ttl_seconds=settings.CACHE_TTL,

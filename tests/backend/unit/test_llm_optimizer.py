@@ -15,6 +15,11 @@ import pytest
 from optimization.llm_optimizer import LLMOptimizer, TokenUsage
 
 
+@pytest.fixture
+def llm_optimizer() -> LLMOptimizer:
+    return LLMOptimizer(cache_ttl_seconds=60, max_cache_size=100)
+
+
 class TestLLMOptimizerCache:
 
     def test_cache_hit_returns_same_response(self, llm_optimizer):

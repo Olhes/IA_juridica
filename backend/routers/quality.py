@@ -223,10 +223,7 @@ async def get_validation_stats(_auth: bool = Depends(verify_admin_api_key)):
             "optimizer": optimizer.get_session_stats(),
             "rag_engine": rag_stats,
             "validation_config": {
-                "hallucination_threshold": cfg.hallucination_threshold,
-                "cross_check_threshold": cfg.cross_check_threshold,
-                "min_confidence_score": cfg.min_confidence_score,
-                "self_correction_retries": cfg.max_self_correction_retries,
+                "mode": cfg.mode,
             },
         }
     except Exception as error:

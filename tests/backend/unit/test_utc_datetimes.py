@@ -85,13 +85,7 @@ def test_validation_report_default_is_fresh_utc_for_each_instance(monkeypatch):
     later = FIXED_TIME + timedelta(seconds=1)
     clock = SimpleNamespace(now=Mock(side_effect=[FIXED_TIME, later]))
     monkeypatch.setattr(schemas, "datetime", clock)
-    fields = dict(
-        status="passed",
-        confidence="high",
-        confidence_score=0.9,
-        hallucination_risk=0.1,
-        is_grounded=True,
-    )
+    fields = dict(status="passed")
 
     first = ValidationReport(**fields)
     second = ValidationReport(**fields)
