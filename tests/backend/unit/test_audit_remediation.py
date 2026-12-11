@@ -50,12 +50,14 @@ def translator(monkeypatch):
 async def test_translation_provider_rejects_unchanged_output_without_caching(
     translator, monkeypatch, output, success
 ):
+    import modules.language.services.translation_service as translation_module
+
+    monkeypatch.setattr(translation_module, "MYMEMORY_AVAILABLE", True)
     monkeypatch.setattr(
         translator, "_translate_with_google",
         TranslationService._translate_with_google.__get__(translator),
     )
-    provider = SimpleNamespace(translate=AsyncMock(return_value=SimpleNamespace(text=output)))
-    monkeypatch.setattr(translator, "google_translator", provider)
+    monkeypatch.setattr(translator, "_mymemory_translate_sync", lambda *_: output)
     result = await translator.translate("Texto legal", "es", "qu")
     assert result["success"] is success
     assert bool(translator.translation_cache) is success

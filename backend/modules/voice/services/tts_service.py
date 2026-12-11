@@ -336,7 +336,7 @@ class TTSService:
             normalized_text = self.normalize_text_for_tts(text, language="qu")
             loop = asyncio.get_running_loop()
 
-            if self._onnx_enabled and self.mms_model is None:
+            if getattr(self, "_onnx_enabled", False) and getattr(self, "mms_model", None) is None:
                 return await loop.run_in_executor(None, self._synthesize_onnx_sync, normalized_text)
 
             inputs = self.mms_tokenizer(normalized_text, return_tensors="pt")

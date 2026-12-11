@@ -191,35 +191,46 @@ class LanguageDetector:
     
     def _rule_based_detection(self, text: str, fallback: str) -> str:
         """Detección basada en reglas específicas"""
-        quechua_score = 0
-        spanish_score = 0
-        
-        # Contar indicadores quechua
+        quechua_score = 0.0
+        spanish_score = 0.0
+        words = text.split()
+
+        # Contar indicadores quechua por palabra completa o sufijo distintivo (>= 3 chars)
         for category, indicators in self.quechua_indicators.items():
-            for indicator in indicators:
-                if indicator in text:
-                    weight = self._get_category_weight(category)
-                    quechua_score += weight * text.count(indicator)
-        
-        # Contar indicadores español
+            weight = self._get_category_weight(category)
+            if category == "suffixes":
+                for word in words:
+                    if any(
+                        len(ind) >= 3 and len(word) > len(ind) + 1 and word.endswith(ind)
+                        for ind in indicators
+                    ):
+                        quechua_score += weight
+            else:
+                for indicator in indicators:
+                    count = words.count(indicator)
+                    if count:
+                        quechua_score += weight * count
+
+        # Contar indicadores español por palabra completa
         for category, indicators in self.spanish_indicators.items():
+            weight = self._get_category_weight(category)
             for indicator in indicators:
-                if indicator in text:
-                    weight = self._get_category_weight(category)
-                    spanish_score += weight * text.count(indicator)
-        
+                count = words.count(indicator)
+                if count:
+                    spanish_score += weight * count
+
         # Verificar patrones de error quechua
         for pattern in self.quechua_error_patterns:
             matches = len(re.findall(pattern, text))
             quechua_score += matches * 3  # Alto peso para patrones específicos
-        
+
         # Calcular scores relativos
-        total_words = len(text.split())
+        total_words = len(words)
         quechua_ratio = quechua_score / max(total_words, 1)
         spanish_ratio = spanish_score / max(total_words, 1)
-        
-        # Decisión basada en ratios
-        if quechua_ratio > spanish_ratio * 1.5:  # Margen de confianza
+
+        # Decisión basada en ratios (exige evidencia léxica real, no un solo sufijo ambiguo)
+        if quechua_score >= 2.0 and quechua_ratio > spanish_ratio * 1.5:
             return "qu"
         elif spanish_ratio > quechua_ratio * 1.2:
             return "es"
@@ -244,27 +255,26 @@ class LanguageDetector:
     
     def _tie_breaker(self, text: str, fallback: str) -> str:
         """Desempate cuando los scores son similares"""
-        # Verificar presencia de sufijos quechuas
+        # Verificar presencia de sufijos quechuas distintivos (>= 3 chars)
         words = text.split()
         quechua_suffix_count = 0
-        
+
         for word in words:
             for suffix in self.quechua_indicators['suffixes']:
-                if word.endswith(suffix):
+                if len(suffix) >= 3 and len(word) > len(suffix) + 1 and word.endswith(suffix):
                     quechua_suffix_count += 1
                     break
-        
-        # Si hay sufijos quechuas, inclinar hacia quechua
+
+        # Si hay sufijos quechuas distintivos, inclinar hacia quechua
         if quechua_suffix_count >= 2:
             return "qu"
-        
+
         # Verificar estructura de oraciones (español suele tener más preposiciones)
-        preposition_count = sum(1 for prep in self.spanish_indicators['prepositions'] 
-                              if prep in text)
-        
+        preposition_count = sum(1 for word in words if word in self.spanish_indicators['prepositions'])
+
         if preposition_count >= 3:
             return "es"
-        
+
         return fallback
     
     def detect_with_confidence(self, text: str) -> Tuple[str, float]:

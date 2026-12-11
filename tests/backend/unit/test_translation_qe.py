@@ -31,6 +31,8 @@ def test_language_heuristic_separates_quechua_spanish_and_short_text():
 @pytest.mark.parametrize(("query", "expected"), [
     ("Dolo mana probasqa kaqtin, ¿imataq omisión de asistencia familiar delitopi kanqa?", "qu"),
     ("¿Cuánto me deben pagar de indemnización por despido arbitrario?", "es"),
+    ("Consulta abstención", "es"),
+    ("Consulta conflictiva", "es"),
     ("Pensión", "es"),
 ])
 def test_input_detector_reuses_output_signals_with_short_text_fallback(query, expected):

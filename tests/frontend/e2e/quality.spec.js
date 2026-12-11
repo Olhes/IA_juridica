@@ -24,7 +24,7 @@ test('la página pública /calidad muestra avisos, lo medido y lo no medido, y c
   await expect(page.getByRole('region', { name: 'Respuestas jurídicas' })).toContainText('No medido');
   await expect(page.getByRole('region', { name: 'Recuperación de fuentes' })).toContainText('Medido');
   await page.getByLabel('Idioma').selectOption('quechua');
-  await expect(page.getByRole('heading', { name: 'Asistentepa allin kaynin' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Asistentepa alli kaynin' })).toBeVisible();
 });
 
 test('/calidad/admin muestra regresiones y colas a un administrador', async ({ page }) => {
