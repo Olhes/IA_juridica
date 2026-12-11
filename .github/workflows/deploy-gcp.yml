@@ -10,6 +10,14 @@ on:
     branches: [main]
     paths:
       - "backend/**"
+      - "!backend/docs/**"
+      - "!backend/research/**"
+      - "!backend/scripts/**"
+      - "backend/scripts/bootstrap_sat_corpus.py"
+      - "!backend/sat_review_app.py"
+      - "!backend/Dockerfile*"
+      - "!backend/**/*.md"
+      - "!backend/.env.example"
       - "deploy/gcp/Dockerfile.cloudrun"
       - ".github/workflows/deploy-gcp.yml"
 
