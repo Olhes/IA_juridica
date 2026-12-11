@@ -68,11 +68,14 @@ consulta la fuente oficial y verifica su vigencia.
 | Evaluación offline del pipeline | `pnpm test:harness` |
 | Playwright con API simulada | `pnpm test:e2e` |
 | Evaluación con proveedores reales | [Guía de pruebas](tests/README.md) |
-| Frontend en Vercel y backend en Azure | [Guía de despliegue](deploy/azure/README.md) |
+| Frontend en AWS Amplify Gen 3 y backend en GCP | [Guía de despliegue](deploy/gcp/README.md) |
 | Rutas y permisos | [API](API_DOC.md) |
 | Validación de respuestas | [Pipeline de validación](backend/VALIDATION_GUIDE.md) |
 
 GitHub Actions ejecuta las pruebas al abrir o actualizar un pull request y en
-los pushes a `main` y `v8`. El despliegue del backend usa el runner de Azure,
-mientras que Vercel publica el frontend. [CI](.github/workflows/ci.yml) ·
-[Despliegue de Azure](.github/workflows/deploy-azure.yml).
+los pushes a `main` y `v8`. El backend slim se despliega en Google Cloud Run
+(conectado por Direct VPC Egress a SurrealDB v4.1.0 y Redis en `dikaria-vps`),
+mientras que el frontend se publica en AWS Amplify Gen 3.
+[CI](.github/workflows/ci.yml) ·
+[Despliegue GCP](.github/workflows/deploy-gcp.yml) ·
+[Despliegue AWS Amplify](.github/workflows/deploy-amplify.yml).

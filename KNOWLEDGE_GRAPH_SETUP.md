@@ -17,15 +17,16 @@ uv run python backend/scripts/bootstrap_sat_corpus.py
 
 El inicializador importa `backend/docs/sat_graph.surql.gz` si la base está
 vacía y comprueba las siete tablas antes de confirmar la operación. Si ya hay
-revisiones publicadas, usa el corpus existente. El runner de Azure aplica el
-mismo flujo con un volumen persistente. [Operación en Azure](deploy/azure/README.md).
+revisiones publicadas, usa el corpus existente. En producción el mismo
+snapshot se importa sobre SurrealDB v4.1.0 en `dikaria-vps` (GCP).
+[Operación en GCP](deploy/gcp/README.md).
 
 | Parámetro | Valor predeterminado |
 | --- | --- |
 | Motor | `RAG_ENGINE=sat` |
-| Persistencia | SurrealDB v4 |
+| Persistencia | SurrealDB v4.1 |
 | Endpoint desde el host local | `ws://127.0.0.1:8010/rpc` |
-| Endpoint dentro de la red de Azure Compose | `ws://surreal:8000/rpc` |
+| Endpoint privado en GCP VPC (`dikaria-vps`) | `ws://10.10.0.2:8000/rpc` |
 | Namespace y base del corpus | `ia_juridica` / `sat_graph` |
 
 ## Ingesta, revisión y recuperación

@@ -1,0 +1,8 @@
+.vercel
+.next
+.next-sat
+.amplify
+.env
+.env.local
+.env.*.local
+node_modules

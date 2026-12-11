@@ -1,0 +1,83 @@
+# Deploy slim Dikaria API (without Docling/PyTorch) to Google Cloud Run (Always Free, scale-to-zero).
+# Builds the OCI image on the GitHub runner to avoid Cloud Build multi-region storage buckets.
+# Enable automatic deploys on push by setting repository variable GCP_DEPLOY_ENABLED=true and
+# configuring Workload Identity Federation (vars.GCP_WIF_PROVIDER + vars.GCP_DEPLOY_SA).
+name: Deploy backend (GCP Cloud Run)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "backend/**"
+      - "deploy/gcp/Dockerfile.cloudrun"
+      - ".github/workflows/deploy-gcp.yml"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-gcp-cloudrun
+  cancel-in-progress: false
+
+env:
+  GCP_PROJECT_ID: dikaria-gcp-2026
+  GCP_REGION: us-east1
+  AR_REPO: dikaria-ops
+  SERVICE_NAME: dikaria-api
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || vars.GCP_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Autenticar en Google Cloud (Workload Identity Federation)
+        uses: google-github-actions/auth@v2
+        with:
+          workload_identity_provider: ${{ vars.GCP_WIF_PROVIDER }}
+          service_account: ${{ vars.GCP_DEPLOY_SA }}
+
+      - name: Configurar Docker para Artifact Registry
+        run: gcloud auth configure-docker ${{ env.GCP_REGION }}-docker.pkg.dev --quiet
+
+      - uses: docker/setup-buildx-action@v3
+
+      - name: Build y push imagen slim
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/gcp/Dockerfile.cloudrun
+          platforms: linux/amd64
+          push: true
+          tags: |
+            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:latest
+            ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Desplegar en Cloud Run (Direct VPC Egress + escala a cero)
+        uses: google-github-actions/deploy-cloudrun@v2
+        with:
+          service: ${{ env.SERVICE_NAME }}
+          region: ${{ env.GCP_REGION }}
+          image: ${{ env.GCP_REGION }}-docker.pkg.dev/${{ env.GCP_PROJECT_ID }}/${{ env.AR_REPO }}/${{ env.SERVICE_NAME }}:${{ github.sha }}
+          flags: >-
+            --service-account=dikaria-runtime-sa@${{ env.GCP_PROJECT_ID }}.iam.gserviceaccount.com
+            --network=dikaria-vpc
+            --subnet=dikaria-us-east1
+            --vpc-egress=private-ranges-only
+            --min-instances=0
+            --max-instances=2
+            --memory=512Mi
+            --cpu=1
+            --concurrency=20
+            --allow-unauthenticated
+
+      - name: Verificar /health en producción
+        run: |
+          URL=$(gcloud run services describe ${{ env.SERVICE_NAME }} --region=${{ env.GCP_REGION }} --project=${{ env.GCP_PROJECT_ID }} --format='value(status.url)')
+          curl -fsS --retry 3 --retry-delay 5 "${URL}/health"

@@ -1,4 +1,4 @@
-# Los scripts de despliegue se ejecutan en Linux (VM de Azure, cron, CI).
+# Los scripts de despliegue se ejecutan en Linux (VM Linux, cron, CI).
 # Con core.autocrlf=true en Windows, un checkout con CRLF rompe bash con
 # "syntax error near unexpected token $'do\r'". El índice ya está en LF; esto
 # lo hace explícito para cualquier clon y sistema operativo.

@@ -1,0 +1,73 @@
+# Slim, portable OCI image for Dikaria API (Cloud Run / Fly.io / Railway / any container host).
+# Excludes local Docling/PyTorch (~1.5 GB) so compressed storage stays under Artifact Registry's
+# 0.5 GB Always Free limit while preserving API, SAT retrieval, Cohere, Voyage, and SurrealDB.
+
+FROM python:3.14.10-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=8080 \
+    WORKERS=1 \
+    DOCUMENT_PROCESSOR_BACKEND=disabled
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install only runtime API dependencies (no torch/torchvision/docling/transformers/deepeval/neo4j).
+RUN pip install --no-cache-dir \
+    "fastapi==0.142.2" \
+    "starlette==1.7.0" \
+    "uvicorn[standard]==0.54.0" \
+    "pydantic==2.13.5" \
+    "pydantic-settings==2.15.0" \
+    "cohere==7.2.0" \
+    "httpx==0.28.1" \
+    "python-multipart==0.0.32" \
+    "redis==8.1.0" \
+    "reportlab==5.0.1" \
+    "numpy==2.5.3" \
+    "slowapi==0.1.10" \
+    "python-dotenv==1.2.4" \
+    "loguru==0.7.3" \
+    "googletrans==4.0.2" \
+    "email-validator==2.3.0" \
+    "pyjwt==2.15.1" \
+    "bcrypt==5.0.0" \
+    "tiktoken==0.14.0" \
+    "surrealdb==3.0.0" \
+    "bm25s==0.3.16" \
+    "networkx==3.7" \
+    "scipy==1.18.1" \
+    "markdown-it-py==4.2.0" \
+    && find /usr/local/lib/python3.14/site-packages -name "*.pyc" -delete \
+    && find /usr/local/lib/python3.14/site-packages -type d -name "__pycache__" -exec rm -rf {} + \
+    && find /usr/local/lib/python3.14/site-packages -type d -name "tests" -exec rm -rf {} +
+
+RUN useradd --create-home appuser
+
+COPY --chown=appuser:appuser backend /app/backend
+
+# Strip build/test artifacts and corpus dump (already loaded in SurrealDB on dikaria-vps).
+RUN rm -rf /app/backend/.pytest_cache /app/backend/.deepeval /app/backend/logs \
+           /app/backend/docs/sat_graph.surql.gz \
+    && find /app/backend -type d -name "__pycache__" -exec rm -rf {} + \
+    && install -d -o appuser -g appuser \
+        /app/docs/raw_pdfs \
+        /app/docs/processed \
+        /app/docs/knowledge_graph \
+        /app/docs/failed \
+        /app/backend/docs/raw_pdfs \
+        /app/backend/docs/failed \
+        /app/backend/logs \
+        /app/backend/temp/pdfs \
+        /app/backend/data/feedback
+
+USER appuser
+WORKDIR /app/backend
+
+EXPOSE 8080
+
+CMD ["/bin/sh", "-c", "exec uvicorn main:app --host 0.0.0.0 --port ${PORT} --workers ${WORKERS} --proxy-headers"]

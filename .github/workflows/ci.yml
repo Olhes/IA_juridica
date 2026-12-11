@@ -1,5 +1,5 @@
-# Pruebas offline en cada pull request: nada de proveedores, red de modelos ni secretos.
-# (Las evaluaciones reales viven en harness-real.yml.)
+# Offline CI on PRs and pushes: no external AI providers, no secrets, cached toolchains.
+# Real model evaluations live in harness-real.yml.
 name: CI
 
 on:
@@ -24,11 +24,16 @@ jobs:
       - uses: astral-sh/setup-uv@v5
         with:
           python-version: "3.14.10"
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
       - uses: pnpm/action-setup@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 24
           cache: pnpm
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            frontend/pnpm-lock.yaml
       - name: Dependencias
         run: |
           uv sync --frozen --extra dev
@@ -59,10 +64,52 @@ jobs:
         with:
           node-version: 24
           cache: pnpm
-      - name: Dependencias
+          cache-dependency-path: |
+            pnpm-lock.yaml
+            frontend/pnpm-lock.yaml
+      - name: Dependencias Node
         run: |
           pnpm install --frozen-lockfile
           pnpm --dir frontend install --frozen-lockfile
-          pnpm exec playwright install --with-deps chromium
+      - name: Caché de navegadores Playwright
+        id: pw-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}
+      - name: Instalar Chromium (solo si falta en caché)
+        run: |
+          if [ "${{ steps.pw-cache.outputs.cache-hit }}" != "true" ]; then
+            pnpm exec playwright install --with-deps chromium
+          else
+            pnpm exec playwright install-deps chromium
+          fi
       - name: Playwright (API simulada, sin backend ni modelos)
         run: pnpm test:e2e
+
+  gcp-slim-image:
+    name: Verificar imagen slim Cloud Run (sin Docling/PyTorch)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-buildx-action@v3
+      - name: Build imagen slim con caché GHA
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: deploy/gcp/Dockerfile.cloudrun
+          load: true
+          tags: dikaria-api:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Smoke test de importación sin Docling/PyTorch
+        run: |
+          docker run --rm --entrypoint python dikaria-api:ci -c "
+          import main, storage.object_store, ingestion.processor_adapter
+          try:
+              import torch
+              raise SystemExit('ERROR: torch must not be in slim Cloud Run image')
+          except ImportError:
+              print('slim-cloudrun-ok')
+          "

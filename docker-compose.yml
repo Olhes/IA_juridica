@@ -3,7 +3,7 @@ services:
   # backend/.env.example), por eso el puerto se publica en loopback y no hay
   # servicio `backend` aquí. Host 8010: el 8000 lo ocupa el backend FastAPI.
   surreal:
-    image: surrealdb/surrealdb:v4.0.1
+    image: surrealdb/surrealdb:v4.1.0
     container_name: ia_juridica_surreal
     environment:
       SURREAL_USER: ${SURREAL_USER:-root}

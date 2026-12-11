@@ -1,0 +1,31 @@
+# Ultra-slim OCI image for on-demand Cloud Run Jobs (SurrealDB corpus bootstrap & backups).
+# Works identically against SurrealDB Earth Free, e2-micro SurrealDB, or any SurrealDB endpoint.
+
+FROM python:3.14.10-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1
+
+WORKDIR /app
+
+RUN pip install --no-cache-dir \
+    "httpx==0.28.1" \
+    "pydantic==2.13.5" \
+    "pydantic-settings==2.15.0" \
+    "python-dotenv==1.2.4" \
+    "surrealdb==3.0.0"
+
+RUN useradd --create-home appuser
+
+COPY --chown=appuser:appuser backend/config /app/backend/config
+COPY --chown=appuser:appuser backend/database /app/backend/database
+COPY --chown=appuser:appuser backend/storage /app/backend/storage
+COPY --chown=appuser:appuser backend/scripts/bootstrap_sat_corpus.py /app/backend/scripts/bootstrap_sat_corpus.py
+COPY --chown=appuser:appuser backend/docs/sat_graph.surql.gz /app/backend/docs/sat_graph.surql.gz
+COPY --chown=appuser:appuser deploy/gcp/scripts/backup_surreal.py /app/deploy/gcp/scripts/backup_surreal.py
+
+USER appuser
+WORKDIR /app
+
+# Default job entrypoint: portable backup export. Override command to run bootstrap_sat_corpus.py.
+CMD ["python", "deploy/gcp/scripts/backup_surreal.py"]

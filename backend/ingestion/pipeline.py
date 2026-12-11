@@ -38,9 +38,9 @@ class LegalIngestionPipeline:
 
     def _ensure_pdf_processor(self):
         if self.pdf_processor is None:
-            from ingestion.docling_processor import LegalPDFProcessor
+            from ingestion.processor_adapter import build_document_processor
 
-            self.pdf_processor = LegalPDFProcessor()
+            self.pdf_processor = build_document_processor()
 
     def _ensure_directories(self):
         """Crea directorios necesarios"""

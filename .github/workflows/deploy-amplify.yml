@@ -1,0 +1,60 @@
+# Deploy Dikaria Next.js 16 frontend to AWS Amplify Gen 3 (Basic plan, $0/month).
+# Enable automatic deploys on push by setting repository variable AWS_AMPLIFY_DEPLOY_ENABLED=true
+# and configuring GitHub OIDC (vars.AWS_AMPLIFY_ROLE_ARN).
+name: Deploy frontend (AWS Amplify Gen 3)
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target Amplify Gen 3 environment"
+        required: true
+        default: "production"
+        type: choice
+        options:
+          - preview
+          - production
+  push:
+    branches: [main]
+    paths:
+      - "frontend/**"
+      - ".github/workflows/deploy-amplify.yml"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-aws-amplify
+  cancel-in-progress: false
+
+env:
+  AWS_REGION: us-east-1
+  AMPLIFY_APP: dikaria
+
+jobs:
+  deploy:
+    if: github.event_name == 'workflow_dispatch' || vars.AWS_AMPLIFY_DEPLOY_ENABLED == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Autenticar en AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_AMPLIFY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+
+      - name: Instalar AWS CLI v2 (con amplifygen3)
+        run: |
+          curl -fsSL "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip
+          unzip -q /tmp/awscliv2.zip -d /tmp
+          sudo /tmp/aws/install --update
+          aws --version
+
+      - name: Desplegar frontend en AWS Amplify Gen 3
+        working-directory: frontend
+        run: |
+          TARGET_ENV="${{ github.event.inputs.environment || 'production' }}"
+          aws amplifygen3 deploy --app "${{ env.AMPLIFY_APP }}" --env "$TARGET_ENV" --region "${{ env.AWS_REGION }}"

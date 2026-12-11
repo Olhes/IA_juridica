@@ -1,0 +1,12 @@
+[
+  {
+    "name": "keep-only-latest",
+    "action": { "type": "Keep" },
+    "mostRecentVersions": { "keepCount": 1 }
+  },
+  {
+    "name": "delete-older-images",
+    "action": { "type": "Delete" },
+    "condition": { "olderThan": "86400s" }
+  }
+]
