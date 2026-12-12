@@ -1,0 +1,19 @@
+[Unit]
+Description=Dikaria SurrealDB v4.1.0
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=surrealdb
+Group=surrealdb
+EnvironmentFile=/etc/dikaria/surreal.env
+ExecStart=/usr/local/bin/surreal start --bind 0.0.0.0:8000 --log warn surrealkv:///var/lib/dikaria/surreal.db
+Restart=always
+RestartSec=3
+MemoryHigh=400M
+MemoryMax=512M
+LimitNOFILE=65536
+
+[Install]
+WantedBy=multi-user.target

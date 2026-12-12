@@ -32,10 +32,10 @@ Business logic never imports GCP SDKs directly:
   - Production: `https://dikaria.amplify.app` ([frontend/amplify.jsonc](../../frontend/amplify.jsonc), [deploy/aws/deploy-amplify.ps1](../aws/deploy-amplify.ps1)).
   - Preview: `https://preview-shd6--dikaria.amplify.app`.
   - Proxies `/api/*` server-side to `BACKEND_URL` so session and OAuth cookies stay first-party.
-- **API (Cloud Run `us-east1`, scale-to-zero `min=0, max=2`, 512 MiB)**:
+- **API (Cloud Run `us-east1`, scale-to-zero `min=0, max=2`, 1 GiB)**:
   - Endpoint: `https://dikaria-api-eozbm6hjma-ue.a.run.app` (Direct VPC Egress `$0` connector fee to `dikaria-vpc` / `dikaria-us-east1`).
   - Secret Manager (`6 / 6` Always Free active versions): `dikaria-surreal-password`, `dikaria-cohere-api-key`, `dikaria-redis-url`, `dikaria-session-secret`, `dikaria-voyage-api-key`, `dikaria-google-client-secret`.
-- **Compute**: `dikaria-vps` (`us-east1-b`, `e2-micro`, Debian 13, 30 GB `pd-standard`, 2 GiB swap, `STANDARD` Network Tier, external IPv6 `2600:1902:230:5f6::`, no external IPv4, Shielded VM, OS Login, IAP-only SSH). Runs native SurrealDB `v4.1.0` (`10.10.0.2:8000`) and Redis `8.0.2` (`10.10.0.2:6379`).
+- **Compute**: `dikaria-vps` (`us-east1-b`, `e2-micro`, Debian 13, 30 GB `pd-standard`, 2 GiB swap, `STANDARD` Network Tier, external IPv6 `2600:1902:230:5f6::`, no external IPv4, Shielded VM, OS Login, IAP-only SSH). Runs native SurrealDB `v4.1.0` (`10.10.0.2:8000`, unit [vps/surrealdb.service](vps/surrealdb.service) with `EnvironmentFile=/etc/dikaria/surreal.env`) and Redis `8.0.2` (`10.10.0.2:6379`).
 - **Storage**: `gs://dikaria-backups-dikaria-gcp-2026` (`us-east1`, Standard, Soft Delete `0s`, 14-day lifecycle delete, uniform access, public access prevention).
 - **Artifact Registry**: `us-east1-docker.pkg.dev/dikaria-gcp-2026/dikaria-ops` (auto-cleanup keeps 1 latest version per image; total ~232.5 MB < 0.5 GiB Always Free).
 - **IAM (least privilege)**:
